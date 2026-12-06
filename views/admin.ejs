@@ -39,6 +39,39 @@
   <p class="muted small"><%= t('admin.seedHint') %></p>
 </div>
 
+<h2><%= t('admin.mail') %></h2>
+<div class="box">
+  <% if (!mail.configured) { %>
+    <p class="error"><%= t('admin.mailNotConfigured') %></p>
+  <% } else { %>
+    <p><%= t('admin.mailText', { minutes: mail.minutes, account: mail.account }) %></p>
+    <% if (!mail.status) { %>
+      <p class="muted"><%= t('admin.mailNever') %></p>
+    <% } else { %>
+      <p><%= t('admin.mailLast', { date: mail.status.at.replace('T', ' ').slice(0, 16) }) %> ·
+        <% if (mail.status.ok) { %><span class="ok"><%= t('admin.mailOk', { seen: mail.status.seen }) %></span><% } else { %><span class="error"><%= t('admin.mailError', { error: mail.status.error }) %></span><% } %></p>
+    <% } %>
+    <form method="post" action="/admin/mail-check"><button><%= t('admin.mailCheckNow') %></button></form>
+    <% if (mail.recent.length) { %>
+    <h3 style="margin-top:14px"><%= t('admin.mailRecent') %></h3>
+    <div class="table-wrap">
+    <table class="breakdown">
+      <thead><tr><th><%= t('admin.mailDate') %></th><th><%= t('admin.mailSubject') %></th><th><%= t('admin.mailResult') %></th></tr></thead>
+      <tbody>
+      <% for (const m of mail.recent) { %>
+        <tr>
+          <td class="muted"><%= (m.received_at || '').slice(0, 10).split('-').reverse().join('/') %></td>
+          <td><%= m.subject %></td>
+          <td><% if (m.bill_id) { %><a href="/bills/<%= m.bill_id %>"><% } %><%= t(`mailAction.${m.action}`, { n: m.attempts }) %><% if (m.bill_id) { %></a><% } %><% if (m.error) { %><br><small class="error"><%= m.error %></small><% } %></td>
+        </tr>
+      <% } %>
+      </tbody>
+    </table>
+    </div>
+    <% } %>
+  <% } %>
+</div>
+
 <h2><%= t('admin.backup') %></h2>
 <div class="box">
   <p><%= t('admin.backupText') %></p>

@@ -4,7 +4,7 @@ Splits the shared Endesa electricity bill between our apartment and the neighbor
 Marcela (1/3) and Yann & Adriana (2/3). Everyone pays Yann (the bill is debited from his account).
 
 ```
-Endesa email ──► n8n (IMAP) ──► app: download PDF (NIE) + parse ──► WhatsApp template to neighbor
+Endesa email ──► app checks iCloud every 15 min ──► download PDF (NIE) + parse ──► WhatsApp template to neighbor
 neighbor photo ──► n8n (WhatsApp Trigger + Claude reads meter) ──► app ──► "I read 12445 kWh, correct?" [Yes] [No]
 [Yes] ──► app computes split ──► WhatsApp template to all 4 ──► samac-bills.yannklein.dev (breakdown + evidence)
 ```
@@ -12,8 +12,9 @@ neighbor photo ──► n8n (WhatsApp Trigger + Claude reads meter) ──► a
 - **App** (this repo): Node 24 + Express + SQLite. Source of truth for bills, readings, evidence (PDF + meter
   photos), the split, the web UI, and all WhatsApp conversation logic. It returns an *outbox* of Graph API
   payloads; n8n only sends them.
-- **n8n** (folder *Samac bills* on n8n.yannklein.dev): `Samac · Luz · New bill`, `Samac · WhatsApp inbound`,
-  `Samac · Send split (manual)`.
+- **n8n** (folder *Samac bills* on n8n.yannklein.dev): `Samac · WhatsApp inbound` and `Samac · Send split (manual)`
+  (the webhook the app uses to send any WhatsApp message). `Samac · Luz · New bill` (IMAP trigger) is retired: it never
+  fired; the app now checks the inbox itself (`IMAP_USER` / `IMAP_PASSWORD`, status and "Check inbox now" on the Admin page).
 
 ## How the split works
 

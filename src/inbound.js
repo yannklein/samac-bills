@@ -202,5 +202,5 @@ export function makeInbound({ svc, wa, publicUrl, endesaNie, fetchImpl = fetch, 
     }
   }
 
-  return { handleWhatsApp, handleEndesaEmail, splitOutbox };
+  return { handleWhatsApp, handleEndesaEmail, splitOutbox, noticeToYann: (text) => toYann(text) };
 }

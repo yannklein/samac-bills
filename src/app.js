@@ -14,6 +14,7 @@ import { makeWhatsApp } from './whatsapp.js';
 import { makeInbound } from './inbound.js';
 import { makeAdmin, ROLES, ROLE_LABELS } from './admin.js';
 import { makeT, formatMoney, formatNumber, pickLang, LANGS } from './i18n.js';
+import { makeMailChecker, makeImapFetcher } from './mailcheck.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
@@ -57,17 +58,48 @@ export function configFromEnv(env = process.env) {
     graphVersion: env.GRAPH_API_VERSION || 'v27.0',
     waTemplateLang: env.WA_TEMPLATE_LANG || 'en',
     neighborSendsPhoto: env.NEIGHBOR_SENDS_PHOTO === 'true',
+    // iCloud inbox check for Endesa bills (app-specific password from appleid.apple.com)
+    imapUser: env.IMAP_USER || '',
+    imapPassword: env.IMAP_PASSWORD || '',
+    imapHost: env.IMAP_HOST || 'imap.mail.me.com',
+    imapPort: Number(env.IMAP_PORT || 993),
+    imapMailbox: env.IMAP_MAILBOX || 'INBOX',
+    mailFrom: env.MAIL_FROM || 'factura@factura.endesaclientes.com',
+    mailDays: Number(env.MAIL_DAYS || 40),
+    mailCheckMinutes: Number(env.MAIL_CHECK_MINUTES || 15),
     devUserEmail: prod ? '' : env.DEV_USER_EMAIL || '',
   };
 }
 
-export function createApp(config, { fetchImpl = fetch } = {}) {
+export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
   const db = openDb(config.dataDir);
   const svc = makeService({ db, dataDir: config.dataDir, publicUrl: config.publicUrl });
   const auth = makeAuth(config);
   const wa = makeWhatsApp({ phoneNumberId: config.waPhoneNumberId, graphVersion: config.graphVersion, lang: config.waTemplateLang });
   const inbound = makeInbound({ svc, wa, publicUrl: config.publicUrl, endesaNie: config.endesaNie, fetchImpl, neighborSendsPhoto: config.neighborSendsPhoto });
   const admin = makeAdmin({ db, svc, dataDir: config.dataDir });
+
+  /** WhatsApp messages go out through n8n's "Send split" webhook (it holds the Meta token). */
+  async function sendOutbox(outbox, extra = {}) {
+    if (!outbox?.length) return { ok: true, status: 204 };
+    if (!config.n8nSendWebhookUrl) throw new HttpError(500, 'N8N_SEND_WEBHOOK_URL is not configured.');
+    const r = await fetchImpl(config.n8nSendWebhookUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Samac-Token': config.n8nWebhookToken },
+      body: JSON.stringify({ ...extra, outbox }),
+    });
+    if (!r.ok) throw Object.assign(new Error(`n8n answered ${r.status}`), { status: r.status });
+    return { ok: true, status: r.status };
+  }
+
+  const mailConfigured = Boolean(fetchMessages || (config.imapUser && config.imapPassword));
+  const mail = makeMailChecker({
+    db, inbound, sendOutbox, noticeToYann: inbound.noticeToYann,
+    fetchMessages: fetchMessages ?? makeImapFetcher({
+      host: config.imapHost, port: config.imapPort, user: config.imapUser, password: config.imapPassword,
+      mailbox: config.imapMailbox, from: config.mailFrom, days: config.mailDays,
+    }),
+  });
   const app = express();
 
   app.set('view engine', 'ejs');
@@ -296,14 +328,15 @@ export function createApp(config, { fetchImpl = fetch } = {}) {
   web.post('/bills/:id/send', auth.admin, async (req, res) => {
     const id = Number(req.params.id);
     if (!svc.message(id).split_vars) throw new HttpError(409, 'Calculate the split first.');
-    if (!config.n8nSendWebhookUrl) throw new HttpError(500, 'N8N_SEND_WEBHOOK_URL is not configured.');
-    const r = await fetchImpl(config.n8nSendWebhookUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Samac-Token': config.n8nWebhookToken },
-      body: JSON.stringify({ bill_id: id, outbox: inbound.splitOutbox(id) }),
-    });
-    if (r.ok) svc.markSent(id);
-    const msg = r.ok ? req.t('msg.sent') : req.t('msg.n8nFailed', { status: r.status });
+    let msg;
+    try {
+      await sendOutbox(inbound.splitOutbox(id), { bill_id: id });
+      svc.markSent(id);
+      msg = req.t('msg.sent');
+    } catch (e) {
+      if (!e.status) throw e;
+      msg = req.t('msg.n8nFailed', { status: e.status });
+    }
     res.redirect(`/bills/${id}?msg=${encodeURIComponent(msg)}`);
   });
 
@@ -319,7 +352,19 @@ export function createApp(config, { fetchImpl = fetch } = {}) {
   const list = (v) => (v === undefined ? [] : [].concat(v));
 
   web.get('/admin', auth.admin, (req, res) => {
-    res.render('admin', { people: admin.listPeople(), seed: admin.currentSeed(), ROLES, msg: req.query.msg });
+    res.render('admin', {
+      people: admin.listPeople(), seed: admin.currentSeed(), ROLES, msg: req.query.msg,
+      mail: { configured: mailConfigured, status: mail.lastStatus(), recent: mail.recent(8), minutes: config.mailCheckMinutes, account: config.imapUser },
+    });
+  });
+
+  web.post('/admin/mail-check', auth.admin, async (req, res) => {
+    if (!mailConfigured) throw new HttpError(500, 'IMAP_USER / IMAP_PASSWORD are not configured.');
+    const s = await mail.checkNow();
+    const msg = s.ok
+      ? req.t('msg.mailChecked', { seen: s.seen, handled: s.handled.length ? s.handled.map((h) => h.action).join(', ') : '0' })
+      : req.t('msg.mailFailed', { error: s.error });
+    back(res, '/admin', msg);
   });
 
   web.post('/admin/people', auth.admin, (req, res) => {
@@ -391,5 +436,5 @@ export function createApp(config, { fetchImpl = fetch } = {}) {
     res.status(status).render('error', { status, message: err.message });
   });
 
-  return { app, db, svc, admin };
+  return { app, db, svc, admin, mail, mailConfigured };
 }
