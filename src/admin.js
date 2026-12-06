@@ -60,7 +60,7 @@ export function makeAdmin({ db, svc, dataDir }) {
     }
     db.transaction(() => {
       db.prepare(`UPDATE splits SET previous_reading_kwh = ?, neighbor_kwh = ?, home_kwh = ?, breakdown_json = ?,
-          neighbor_cents = ?, home_cents = ?, marcela_cents = ?, yann_adriana_cents = ?, computed_at = datetime('now'), sent_at = NULL
+          neighbor_cents = ?, home_cents = ?, marcela_cents = ?, yann_adriana_cents = ?, computed_at = datetime('now'), sent_at = NULL, sent_to = NULL
         WHERE bill_id = ?`)
         .run(prev?.reading_kwh ?? null, kwh, s.homeKwh, JSON.stringify(s), s.neighborCents, s.homeCents, s.marcelaCents, s.yannAdrianaCents, bill.id);
       db.prepare(`UPDATE bills SET status = 'ready', status_note = NULL WHERE id = ?`).run(bill.id);

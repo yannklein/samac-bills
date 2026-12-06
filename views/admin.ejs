@@ -13,7 +13,9 @@
       <td><strong><%= roleName %></strong><% if (p.missing) { %><br><small class="muted"><%= t('admin.notSet') %></small><% } %>
         <form id="person-<%= p.role %>" method="post" action="/admin/people"><input type="hidden" name="role" value="<%= p.role %>"></form></td>
       <td><input form="person-<%= p.role %>" name="name" value="<%= p.name || '' %>" placeholder="<%= t('admin.name') %>" required></td>
-      <td><input form="person-<%= p.role %>" name="wa_phone" value="<%= p.wa_phone || '' %>" inputmode="tel" placeholder="34612345678"></td>
+      <td><input form="person-<%= p.role %>" name="wa_phone" value="<%= p.wa_phone || '' %>" inputmode="tel" placeholder="34612345678">
+        <% const dup = p.wa_phone && people.find((o) => o.role !== p.role && o.wa_phone === p.wa_phone); %>
+        <% if (dup) { %><small class="error"><%= t('admin.dupPhone', { name: dup.name }) %></small><% } %></td>
       <td><input form="person-<%= p.role %>" name="email" type="email" value="<%= p.email || '' %>" placeholder="name@example.com"></td>
       <td class="actions"><button form="person-<%= p.role %>"><%= p.missing ? t('admin.add') : t('admin.save') %></button></td>
     </tr>

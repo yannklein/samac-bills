@@ -70,5 +70,8 @@ export function openDb(dataDir) {
   db.pragma('journal_mode = WAL');
   db.pragma('foreign_keys = ON');
   db.exec(SCHEMA);
+  // Migrations for databases created by older versions
+  const splitCols = db.prepare('PRAGMA table_info(splits)').all().map((c) => c.name);
+  if (!splitCols.includes('sent_to')) db.exec('ALTER TABLE splits ADD COLUMN sent_to TEXT');
   return db;
 }

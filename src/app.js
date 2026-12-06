@@ -328,11 +328,15 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
   web.post('/bills/:id/send', auth.admin, async (req, res) => {
     const id = Number(req.params.id);
     if (!svc.message(id).split_vars) throw new HttpError(409, 'Calculate the split first.');
+    const roles = req.body.only === 'neighbor' ? ['neighbor'] : undefined;
     let msg;
     try {
-      await sendOutbox(inbound.splitOutbox(id), { bill_id: id });
-      svc.markSent(id);
-      msg = req.t('msg.sent');
+      const outbox = inbound.splitOutbox(id, roles);
+      if (!outbox.length) throw new HttpError(409, 'Nobody to send to: add a WhatsApp number in Admin → People.');
+      await sendOutbox(outbox, { bill_id: id });
+      svc.markSent(id, roles);
+      const names = svc.message(id).recipients.filter((r) => !roles || roles.includes(r.role)).map((r) => r.name).join(', ');
+      msg = req.t('msg.sentTo', { names });
     } catch (e) {
       if (!e.status) throw e;
       msg = req.t('msg.n8nFailed', { status: e.status });

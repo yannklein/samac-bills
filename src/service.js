@@ -170,7 +170,7 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
         ON CONFLICT(bill_id) DO UPDATE SET previous_reading_kwh = excluded.previous_reading_kwh, reading_kwh = excluded.reading_kwh,
           neighbor_kwh = excluded.neighbor_kwh, home_kwh = excluded.home_kwh, breakdown_json = excluded.breakdown_json,
           neighbor_cents = excluded.neighbor_cents, home_cents = excluded.home_cents, marcela_cents = excluded.marcela_cents,
-          yann_adriana_cents = excluded.yann_adriana_cents, computed_at = excluded.computed_at, sent_at = NULL`)
+          yann_adriana_cents = excluded.yann_adriana_cents, computed_at = excluded.computed_at, sent_at = NULL, sent_to = NULL`)
         .run(bill.id, prev?.reading_kwh ?? null, finalReading, kwh, split.homeKwh, JSON.stringify(split),
           split.neighborCents, split.homeCents, split.marcelaCents, split.yannAdrianaCents);
       db.prepare(`UPDATE bills SET status = 'ready', status_note = NULL WHERE id = ?`).run(bill.id);
@@ -180,12 +180,25 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
     return message(bill.id);
   }
 
-  function markSent(billId) {
+  /**
+   * Record that the split went out on WhatsApp, to everyone or only to some roles.
+   * The bill counts as "sent" once every person with a WhatsApp number got it.
+   */
+  function markSent(billId, roles) {
     const bill = getBill(billId);
-    const r = db.prepare(`UPDATE splits SET sent_at = datetime('now') WHERE bill_id = ?`).run(bill.id);
-    if (!r.changes) throw new HttpError(409, 'This bill has no split yet.');
-    db.prepare(`UPDATE bills SET status = 'sent' WHERE id = ?`).run(bill.id);
-    return { ok: true };
+    const split = db.prepare('SELECT sent_to FROM splits WHERE bill_id = ?').get(bill.id);
+    if (!split) throw new HttpError(409, 'This bill has no split yet.');
+    const recipients = message(bill.id).recipients;
+    const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+    const sentTo = split.sent_to ? JSON.parse(split.sent_to) : {};
+    for (const r of recipients) {
+      if (!roles || roles.includes(r.role)) sentTo[r.role] = { name: r.name, phone: r.wa_phone, at: now };
+    }
+    const everyone = recipients.every((r) => sentTo[r.role]);
+    db.prepare(`UPDATE splits SET sent_to = ?, sent_at = CASE WHEN ? THEN ? ELSE sent_at END WHERE bill_id = ?`)
+      .run(JSON.stringify(sentTo), everyone ? 1 : 0, now, bill.id);
+    if (everyone) db.prepare(`UPDATE bills SET status = 'sent' WHERE id = ?`).run(bill.id);
+    return { ok: true, sent_to: Object.keys(sentTo), complete: everyone };
   }
 
   /** Variables for the WhatsApp templates + recipients. */
@@ -235,7 +248,7 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
     const split = db.prepare('SELECT * FROM splits WHERE bill_id = ?').get(bill.id);
     return {
       bill,
-      split: split ? { ...split, breakdown: JSON.parse(split.breakdown_json) } : null,
+      split: split ? { ...split, breakdown: JSON.parse(split.breakdown_json), sentTo: split.sent_to ? JSON.parse(split.sent_to) : {} } : null,
       readings: db.prepare('SELECT * FROM readings WHERE bill_id = ? ORDER BY id DESC').all(bill.id),
       previous: previousReading(bill),
       payments: db.prepare('SELECT * FROM payments WHERE bill_id = ?').all(bill.id),

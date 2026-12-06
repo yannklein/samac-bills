@@ -36,7 +36,22 @@
   <div class="card"><div class="label"><%= t('bill.twoThirds', { yann: names.yann, adriana: names.adriana }) %></div><div class="amount"><%= formatEur(split.yann_adriana_cents) %></div><div class="muted"><%= t('bill.homeTotal', { amount: formatEur(split.home_cents), kwh: fmtKwh(split.home_kwh) }) %></div></div>
   <% } %>
 </section>
-<% if (!me) { %><p class="muted small"><%= split.sent_at ? t('bill.sentOn', { date: split.sent_at }) : t('bill.notSent') %> <%= t('bill.calculatedOn', { date: split.computed_at }) %></p><% } %>
+<% if (!me) {
+  const waRoles = ['yann', 'adriana', 'marcela', 'neighbor'].filter((r) => people[r]?.wa_phone);
+  const ownerOf = (phone, role) => waRoles.find((o) => o !== role && people[o].wa_phone === phone);
+%>
+<% if (split.sent_at && !Object.keys(split.sentTo).length) { %>
+<p class="muted small"><%= t('bill.sentOn', { date: split.sent_at }) %> <%= t('bill.calculatedOn', { date: split.computed_at }) %></p>
+<% } else { %>
+<div class="sent-to small">
+  <strong><%= t('bill.sentTitle') %>:</strong>
+  <% for (const r of waRoles) { const s = split.sentTo[r]; const p = people[r]; const dup = ownerOf(p.wa_phone, r); %>
+    <span class="sent-item <%= s ? 'ok' : 'muted' %>"><%= s ? '✓' : '○' %> <%= p.name %> (…<%= String(p.wa_phone).slice(-4) %>) · <%= s ? t('bill.sentAt', { date: s.at.slice(0, 16) }) : t('bill.notSentYet') %><% if (dup) { %> <span class="error"><%= t('bill.sameNumber', { name: people[dup].name }) %></span><% } %></span>
+  <% } %>
+  <span class="muted"><%= t('bill.calculatedOn', { date: split.computed_at }) %></span>
+</div>
+<% } %>
+<% } %>
 
 <h2><%= me ? t('bill.howCalculated') : t('bill.breakdown') %></h2>
 <div class="table-wrap">
@@ -100,6 +115,13 @@
     <button <%= n8nConfigured ? '' : 'disabled' %>><%= t('bill.send') %></button>
     <% if (!n8nConfigured) { %><p class="muted small"><%= t('bill.n8nMissing') %></p><% } %>
   </form>
+  <% if (people.neighbor?.wa_phone) { %>
+  <form method="post" action="/bills/<%= bill.id %>/send" class="box" onsubmit="return confirm(<%= JSON.stringify(t('bill.sendOnlyConfirm', { name: names.neighbor })) %>)">
+    <input type="hidden" name="only" value="neighbor">
+    <h3><%= t('bill.whatsapp') %> · <%= names.neighbor %></h3>
+    <button class="secondary" <%= n8nConfigured ? '' : 'disabled' %>><%= t('bill.sendOnly', { name: names.neighbor }) %></button>
+  </form>
+  <% } %>
   <% } %>
   <div class="box">
     <h3><%= t('bill.billBox') %></h3>

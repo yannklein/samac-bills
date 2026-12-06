@@ -29,9 +29,9 @@ export function makeInbound({ svc, wa, publicUrl, endesaNie, fetchImpl = fetch, 
     return HOME.filter((r) => ppl[r]?.wa_phone).map((r) => wa.template(ppl[r].wa_phone, TEMPLATES.notice, [text]));
   }
 
-  function splitOutbox(billId) {
+  function splitOutbox(billId, roles) {
     const m = svc.message(billId);
-    return m.recipients.map((r) => (r.role === 'neighbor'
+    return m.recipients.filter((r) => !roles || roles.includes(r.role)).map((r) => (r.role === 'neighbor'
       ? wa.template(r.wa_phone, TEMPLATES.neighborSplit, m.neighbor_vars)
       : wa.template(r.wa_phone, TEMPLATES.split, m.split_vars)));
   }
