@@ -104,7 +104,8 @@ test('a bare number from Yann is the neighbor reading (with the usual guards)', 
 test('photo without open bill, other people ignored, help/estado for Yann', () => {
   let out = inbound.handleWhatsApp({ from: P.neighbor, type: 'image', reading: 1 });
   assert.deepEqual(types(out), [`${P.neighbor}:text`, `${P.yann}:template:samac_notice`]);
-  assert.equal(inbound.handleWhatsApp({ from: P.marcela, type: 'text', text: '123' }).outbox.length, 0);
+  assert.equal(inbound.handleWhatsApp({ from: P.marcela, type: 'text', text: 'see you at 8' }).outbox.length, 0, 'ordinary chat from Marcela is ignored');
+  assert.match(textOf(inbound.handleWhatsApp({ from: P.marcela, type: 'image', reading: 1 }).outbox[0]), /No bill is waiting/);
   assert.equal(inbound.handleWhatsApp({ from: '34999999999', type: 'image', reading: 1 }).outbox.length, 0);
   assert.match(textOf(inbound.handleWhatsApp({ from: P.yann, type: 'text', text: 'hola' }).outbox[0]), /Commands/);
   newBill();
@@ -114,6 +115,23 @@ test('photo without open bill, other people ignored, help/estado for Yann', () =
 test('data deletion request is acknowledged and forwarded to Yann', () => {
   const out = inbound.handleWhatsApp({ from: P.marcela, type: 'text', text: 'Hi, please delete my data' });
   assert.deepEqual(types(out), [`${P.marcela}:text`, `${P.yann}:template:samac_notice`]);
+});
+
+test('Marcela or Adriana can take the meter photo; overrides stay Yann-only', () => {
+  const bill = newBill();
+  // Marcela sends the photo: the confirmation buttons go to her
+  let out = inbound.handleWhatsApp({ from: P.marcela, type: 'image', reading: 12445, photoBuffer: Buffer.from('jpg') });
+  assert.deepEqual(types(out), [`${P.marcela}:interactive`]);
+  out = inbound.handleWhatsApp({ from: P.marcela, type: 'button', button_id: out.outbox[0].body.interactive.action.buttons[0].reply.id });
+  assert.equal(out.action, 'split_sent');
+  assert.ok(svc.billDetail(bill.id).readings.find((r) => r.status === 'confirmed').photo_path, 'her photo is the evidence');
+
+  // Adriana can type a bare reading, but not use Yann's correction commands
+  const bill2 = svc.createBill({ parsed: { ...parseEndesaBill(sample), invoiceNo: 'B2', periodTo: '2026-12-01' }, source: 'auto' }).bill;
+  assert.equal(inbound.handleWhatsApp({ from: P.adriana, type: 'text', text: 'kwh 50' }).action, 'ignored');
+  out = inbound.handleWhatsApp({ from: P.adriana, type: 'text', text: '12.545' });
+  assert.equal(out.action, 'split_sent');
+  assert.equal(svc.billDetail(bill2.id).split.neighbor_kwh, 100);
 });
 
 test('delivery failures notify Yann, but never about Yann himself', () => {
@@ -144,12 +162,12 @@ test('endesa email (neighbor sends photo mode) -> bill + template to neighbor + 
     assert.equal(out.action, 'ignored_not_luz');
   });
 
-test('default: neighbor has a number but Yann takes the photo -> only Yann is notified',
+test('default: one of us takes the photo -> Yann, Adriana and Marcela are told, not the neighbor',
   { skip: !(existsSync(realPdf) && existsSync(realEml)) && 'local fixtures missing' }, async () => {
     const raw = readFileSync(realEml, 'utf8');
     const out = await inbound.handleEndesaEmail({ html: raw.slice(raw.indexOf('<')) });
-    assert.deepEqual(types(out), [`${P.yann}:template:samac_notice`]);
-    assert.match(textOf(out.outbox[0]), /take a photo of the neighbor's meter/);
+    assert.deepEqual(types(out), [P.yann, P.adriana, P.marcela].map((p) => `${p}:template:samac_notice`));
+    assert.match(textOf(out.outbox[0]), /whoever is home, take a photo of Pepe's meter/);
   });
 
 test('without a neighbor: Yann gets the request, relays the photo, split goes to 3 people',
@@ -157,7 +175,7 @@ test('without a neighbor: Yann gets the request, relays the photo, split goes to
     db.prepare(`DELETE FROM people WHERE role = 'neighbor'`).run();
     const raw = readFileSync(realEml, 'utf8');
     let out = await inbound.handleEndesaEmail({ html: raw.slice(raw.indexOf('<')) });
-    assert.deepEqual(types(out), [`${P.yann}:template:samac_notice`]);
+    assert.deepEqual(types(out), [P.yann, P.adriana, P.marcela].map((p) => `${p}:template:samac_notice`));
     assert.match(textOf(out.outbox[0]), /take a photo of the neighbor's meter/);
     out = inbound.handleWhatsApp({ from: P.yann, type: 'image', reading: 12445, photoBuffer: Buffer.from('jpg') });
     out = inbound.handleWhatsApp({ from: P.yann, type: 'button', button_id: out.outbox[0].body.interactive.action.buttons[0].reply.id });

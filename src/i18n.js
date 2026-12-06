@@ -10,7 +10,7 @@ const en = {
   'lang.switch': 'ES',
   'lang.switchTitle': 'Ver en español',
 
-  'status.awaiting_reading': 'Waiting for {neighbor} photo',
+  'status.awaiting_reading': "Waiting for a photo of {neighbor}'s meter",
   'status.awaiting_confirmation': 'Waiting for confirmation',
   'status.ready': 'Calculated, not sent',
   'status.sent': 'Sent',
@@ -226,7 +226,7 @@ const es = {
   'lang.switch': 'EN',
   'lang.switchTitle': 'View in English',
 
-  'status.awaiting_reading': 'Esperando la foto de {neighbor}',
+  'status.awaiting_reading': 'Esperando la foto del contador de {neighbor}',
   'status.awaiting_confirmation': 'Esperando confirmación',
   'status.ready': 'Calculada, sin enviar',
   'status.sent': 'Enviada',

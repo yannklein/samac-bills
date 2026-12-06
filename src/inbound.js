@@ -9,6 +9,7 @@ import { parseEndesaBill } from './parseEndesaBill.js';
 import { pdfText } from './pdf.js';
 import { formatEur } from './money.js';
 
+const HOME = ['yann', 'adriana', 'marcela'];
 const fmtDate = (iso) => (iso ? iso.split('-').reverse().join('/') : '');
 const HELP = 'Commands: "reading 12345" (neighbor meter reading), "kwh 100" (neighbor kWh directly), "status".';
 
@@ -20,6 +21,12 @@ export function makeInbound({ svc, wa, publicUrl, endesaNie, fetchImpl = fetch, 
     const yann = people().yann;
     if (!yann?.wa_phone) return [];
     return [senderRole === 'yann' ? wa.text(yann.wa_phone, text) : wa.template(yann.wa_phone, TEMPLATES.notice, [text])];
+  }
+
+  /** Same notice to everyone in our apartment (Yann, Adriana, Marcela): e.g. "new bill, take the meter photo". */
+  function toHome(text) {
+    const ppl = people();
+    return HOME.filter((r) => ppl[r]?.wa_phone).map((r) => wa.template(ppl[r].wa_phone, TEMPLATES.notice, [text]));
   }
 
   function splitOutbox(billId) {
@@ -77,13 +84,14 @@ export function makeInbound({ svc, wa, publicUrl, endesaNie, fetchImpl = fetch, 
         action: 'deletion_request',
       };
     }
-    if (!role || role === 'adriana' || role === 'marcela') return { outbox: [], action: 'ignored' };
+    if (!role) return { outbox: [], action: 'ignored' };
+    const isHome = HOME.includes(role); // Yann, Adriana or Marcela: they take the photo of the neighbor's meter
 
-    // Meter photo (from the neighbor, or forwarded by Yann)
+    // Meter photo (taken by one of us, or sent by the neighbor)
     if (msg.type === 'image') {
       const bill = svc.openBill();
       if (!bill) {
-        if (role === 'yann') return { outbox: [wa.text(from, 'No bill is waiting for a reading.')], action: 'no_open_bill' };
+        if (isHome) return { outbox: [wa.text(from, 'No bill is waiting for a reading.')], action: 'no_open_bill' };
         return {
           outbox: [
             wa.text(from, 'Thanks! The electricity bill has not arrived yet; I will let you know when it does.'),
@@ -152,7 +160,10 @@ export function makeInbound({ svc, wa, publicUrl, endesaNie, fetchImpl = fetch, 
         if (open) return confirmAndSend(open, { reading: typed, source: 'typed' }, { from, role });
         return { outbox: [wa.text(from, HELP)], action: 'help' };
       }
-      // Neighbor typing the reading (after "No", or instead of a photo)
+      // Adriana / Marcela: a bare number is the meter reading; anything else is ordinary chat and is ignored.
+      // (Corrections with "reading N" / "kwh N" stay Yann's.)
+      if (isHome && !/^-?[\d.,]+$/.test(text)) return { outbox: [], action: 'ignored' };
+      // Typing the reading (after "No", or instead of a photo)
       const n = parseReading(text);
       if (n == null) return { outbox: [], action: 'ignored' };
       const bill = svc.openBill();
@@ -186,10 +197,13 @@ export function makeInbound({ svc, wa, publicUrl, endesaNie, fetchImpl = fetch, 
       const askNeighbor = neighborSendsPhoto && m.neighbor?.wa_phone;
       if (askNeighbor) outbox.push(wa.template(m.neighbor.wa_phone, TEMPLATES.requestReading, m.request_vars));
       const extra = superseded.length ? ` Bill ${superseded.map((b) => b.invoice_no).join(', ')} never got a reading and was replaced.` : '';
-      const ask = askNeighbor
-        ? 'asked the neighbor for the meter photo.'
-        : 'take a photo of the neighbor\'s meter and send it here (or reply with the reading).';
-      outbox.push(...toYann(`New electricity bill ${bill.invoice_no} (${formatEur(bill.total_cents)}), ${ask}${extra} ${m.url}`));
+      const neighborName = m.neighbor?.name || 'the neighbor';
+      if (askNeighbor) {
+        outbox.push(...toYann(`New electricity bill ${bill.invoice_no} (${formatEur(bill.total_cents)}), asked ${neighborName} for the meter photo.${extra} ${m.url}`));
+      } else {
+        // One of us takes the photo: tell the whole apartment, whoever is home sends it.
+        outbox.push(...toHome(`New electricity bill ${bill.invoice_no} (${formatEur(bill.total_cents)}): whoever is home, take a photo of ${neighborName}'s meter and send it here (or reply with the reading).${extra} ${m.url}`));
+      }
       return { outbox, bill_id: bill.id, action: 'bill_created', ...noYannWarning() };
     } catch (e) {
       if (e instanceof HttpError && e.status === 409) return { outbox: [], action: 'duplicate' };
