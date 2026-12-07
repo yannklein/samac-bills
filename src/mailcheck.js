@@ -1,5 +1,6 @@
-// Checks the iCloud inbox for Endesa bill emails (replaces the n8n IMAP trigger, which never fired).
-// - Looks at recent emails from Endesa, read or unread (opening the email on a phone must not hide it).
+// Checks the iCloud inbox for bill emails (replaces the n8n IMAP trigger, which never fired):
+// Endesa (electricity) and Energía XXI (gas), routed by sender in inbound.handleBillEmail.
+// - Looks at recent emails from those senders, read or unread (opening the email on a phone must not hide it).
 // - Never changes the mailbox (no "mark as read").
 // - Each email is handled once, keyed by its Message-ID (table mail_log). Failed downloads are retried a few
 //   times; Yann is notified on the first failure only.
@@ -9,7 +10,7 @@
 const MAX_ATTEMPTS = 3;
 const ALERT_AFTER_FAILED_CHECKS = 3;
 
-/** Default IMAP reader (iCloud): returns [{ messageId, subject, date, html }] for recent emails from `from`. */
+/** Default IMAP reader (iCloud): returns [{ messageId, from, subject, date, html }] for recent emails from `from` (one address or a list). */
 export function makeImapFetcher({ host, port, user, password, mailbox, from, days }) {
   return async () => {
     const { ImapFlow } = await import('imapflow');
@@ -21,13 +22,16 @@ export function makeImapFetcher({ host, port, user, password, mailbox, from, day
       const lock = await client.getMailboxLock(mailbox, { readOnly: true });
       try {
         const since = new Date(Date.now() - days * 86400000);
-        const uids = (await client.search({ from, since }, { uid: true })) || [];
+        const senders = [].concat(from).filter(Boolean);
+        const query = senders.length > 1 ? { or: senders.map((f) => ({ from: f })), since } : { from: senders[0], since };
+        const uids = (await client.search(query, { uid: true })) || [];
         for (const uid of uids) {
           const msg = await client.fetchOne(uid, { source: true, envelope: true }, { uid: true });
           if (!msg?.source) continue;
           const parsed = await simpleParser(msg.source);
           out.push({
             messageId: parsed.messageId || msg.envelope?.messageId || `uid-${uid}`,
+            from: parsed.from?.value?.[0]?.address ?? msg.envelope?.from?.[0]?.address ?? '',
             subject: parsed.subject ?? msg.envelope?.subject ?? '',
             date: (parsed.date ?? msg.envelope?.date ?? new Date()).toISOString(),
             html: parsed.html || parsed.textAsHtml || '',
@@ -43,7 +47,7 @@ export function makeImapFetcher({ host, port, user, password, mailbox, from, day
   };
 }
 
-export function makeMailChecker({ db, inbound, sendOutbox, fetchMessages, noticeToYann, log = console }) {
+export function makeMailChecker({ db, inbound, sendOutbox, fetchMessages, noticeToYann, markSent = () => {}, log = console }) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS mail_log (
       message_id TEXT PRIMARY KEY,
@@ -73,7 +77,7 @@ export function makeMailChecker({ db, inbound, sendOutbox, fetchMessages, notice
       const failedChecks = (prev?.ok === false ? prev.failedChecks ?? 1 : 0) + 1;
       const status = { at: startedAt, ok: false, error: e.message, failedChecks, alerted: prev?.alerted ?? false };
       if (failedChecks >= ALERT_AFTER_FAILED_CHECKS && !status.alerted) {
-        await sendOutbox(noticeToYann(`Cannot read the iCloud inbox for the Endesa bills (${failedChecks} checks in a row): ${e.message}`)).catch(() => {});
+        await sendOutbox(noticeToYann(`Cannot read the iCloud inbox for the bill emails (${failedChecks} checks in a row): ${e.message}`)).catch(() => {});
         status.alerted = true;
       }
       setState('mail.last_check', status);
@@ -85,7 +89,7 @@ export function makeMailChecker({ db, inbound, sendOutbox, fetchMessages, notice
     for (const m of messages) {
       const row = db.prepare('SELECT * FROM mail_log WHERE message_id = ?').get(m.messageId);
       if (row && (row.action !== 'error' || row.attempts >= MAX_ATTEMPTS)) continue; // already handled
-      const res = await inbound.handleEndesaEmail({ html: m.html });
+      const res = await inbound.handleBillEmail({ from: m.from, html: m.html });
       const attempts = (row?.attempts ?? 0) + 1;
       db.prepare(`INSERT INTO mail_log (message_id, subject, received_at, action, bill_id, error, attempts, updated_at)
           VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))
@@ -97,6 +101,8 @@ export function makeMailChecker({ db, inbound, sendOutbox, fetchMessages, notice
       if (outbox.length) {
         try {
           await sendOutbox(outbox);
+          // Gas bills are split right away: once WhatsApp has them, the bill counts as sent.
+          if (res.mark_sent_bill_id) markSent(res.mark_sent_bill_id);
         } catch (e) {
           log.warn?.(`[mailcheck] could not send WhatsApp for ${m.messageId}: ${e.message}`);
         }
@@ -105,7 +111,7 @@ export function makeMailChecker({ db, inbound, sendOutbox, fetchMessages, notice
     }
 
     if (prev?.ok === false && prev.alerted) {
-      await sendOutbox(noticeToYann('The iCloud inbox for the Endesa bills can be read again.')).catch(() => {});
+      await sendOutbox(noticeToYann('The iCloud inbox for the bill emails can be read again.')).catch(() => {});
     }
     const status = { at: startedAt, ok: true, seen: messages.length, handled: results };
     setState('mail.last_check', status);

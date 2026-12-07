@@ -6,6 +6,7 @@ import { openDb } from './db.js';
 import { makeAuth } from './auth.js';
 import { makeService, HttpError } from './service.js';
 import { parseEndesaBill, KIND_LABELS } from './parseEndesaBill.js';
+import { parseGasBill } from './parseGasBill.js';
 import { pdfText } from './pdf.js';
 import { downloadBillPdf, EndesaError } from './endesa.js';
 import { formatEur, parseAmount, parseDecimal } from './money.js';
@@ -50,6 +51,8 @@ export function configFromEnv(env = process.env) {
     adminEmail: env.ADMIN_EMAIL || 'yann.klein@me.com',
     apiToken: env.API_TOKEN || '',
     endesaNie: env.ENDESA_NIE || '',
+    // NIE of the Energía XXI gas contract holder; defaults to ENDESA_NIE (same holder)
+    gasNie: env.GAS_NIE || '',
     cfTeamDomain: env.CF_ACCESS_TEAM_DOMAIN || '',
     cfAud: env.CF_ACCESS_AUD || '',
     n8nSendWebhookUrl: env.N8N_SEND_WEBHOOK_URL || '',
@@ -65,6 +68,7 @@ export function configFromEnv(env = process.env) {
     imapPort: Number(env.IMAP_PORT || 993),
     imapMailbox: env.IMAP_MAILBOX || 'INBOX',
     mailFrom: env.MAIL_FROM || 'factura@factura.endesaclientes.com',
+    gasMailFrom: env.GAS_MAIL_FROM || 'factura@factura.energiaxxi.com',
     mailDays: Number(env.MAIL_DAYS || 40),
     mailCheckMinutes: Number(env.MAIL_CHECK_MINUTES || 15),
     devUserEmail: prod ? '' : env.DEV_USER_EMAIL || '',
@@ -76,7 +80,9 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
   const svc = makeService({ db, dataDir: config.dataDir, publicUrl: config.publicUrl });
   const auth = makeAuth(config);
   const wa = makeWhatsApp({ phoneNumberId: config.waPhoneNumberId, graphVersion: config.graphVersion, lang: config.waTemplateLang });
-  const inbound = makeInbound({ svc, wa, publicUrl: config.publicUrl, endesaNie: config.endesaNie, fetchImpl, neighborSendsPhoto: config.neighborSendsPhoto });
+  const inbound = makeInbound({
+    svc, wa, publicUrl: config.publicUrl, endesaNie: config.endesaNie, gasNie: config.gasNie, fetchImpl, neighborSendsPhoto: config.neighborSendsPhoto,
+  });
   const admin = makeAdmin({ db, svc, dataDir: config.dataDir });
 
   /** WhatsApp messages go out through n8n's "Send split" webhook (it holds the Meta token). */
@@ -94,10 +100,10 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
 
   const mailConfigured = Boolean(fetchMessages || (config.imapUser && config.imapPassword));
   const mail = makeMailChecker({
-    db, inbound, sendOutbox, noticeToYann: inbound.noticeToYann,
+    db, inbound, sendOutbox, noticeToYann: inbound.noticeToYann, markSent: (id) => svc.markSent(id),
     fetchMessages: fetchMessages ?? makeImapFetcher({
       host: config.imapHost, port: config.imapPort, user: config.imapUser, password: config.imapPassword,
-      mailbox: config.imapMailbox, from: config.mailFrom, days: config.mailDays,
+      mailbox: config.imapMailbox, from: [config.mailFrom, config.gasMailFrom ?? 'factura@factura.energiaxxi.com'], days: config.mailDays,
     }),
   });
   const app = express();
@@ -251,6 +257,15 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
     if (req.user.isAdmin || !emails.length || emails.includes(req.user.email)) return next();
     res.status(403).send('Your email is not authorized.');
   });
+  // The neighbor never sees anything about gas (only our apartment shares it), not even its PDF.
+  web.use('/files', (req, res, next) => {
+    if (!res.locals.user.isNeighbor) return next();
+    const rel = decodeURIComponent(req.path).replace(/^\/+/, '');
+    const gasFile = /^(gas-|energiaxxi-)/.test(path.posix.basename(rel)) ||
+      db.prepare(`SELECT 1 FROM bills WHERE utility != 'luz' AND pdf_path = ?`).get(rel);
+    if (gasFile) return res.status(404).send('Not found');
+    next();
+  });
   web.use('/files', express.static(svc.filesDir, { dotfiles: 'deny', index: false }));
   // Pure modules shared with the browser for the live preview
   web.post('/prefs/lang', (req, res) => {
@@ -267,7 +282,7 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
   });
 
   web.get('/', (req, res) => {
-    res.render('index', { bills: svc.listBills(), msg: req.query.msg });
+    res.render('index', { bills: svc.listBills({ neighborView: res.locals.user.isNeighbor }), msg: req.query.msg });
   });
 
   web.get('/bills/new', auth.admin, (req, res) => {
@@ -286,6 +301,43 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
     }
     const pdfPath = svc.saveFile(req.file.buffer, 'pdf', `bill-${parsed.invoiceNo ?? 'manual'}`);
     res.json({ parsed, pdf_path: pdfPath });
+  });
+
+  // Manual gas bill (when the email automation fails): PDF and/or typed fields; typed fields win.
+  web.get('/bills/new-gas', auth.admin, (req, res) => {
+    res.render('new-gas', { msg: req.query.msg });
+  });
+
+  web.post('/bills/gas', auth.admin, upload.single('pdf'), async (req, res) => {
+    const b = req.body;
+    let parsed = { items: [], warnings: [] };
+    if (req.file) {
+      try {
+        parsed = parseGasBill(await pdfText(req.file.buffer));
+      } catch {
+        parsed = { items: [], warnings: [] };
+      }
+    }
+    const typed = (v) => (v === undefined || String(v).trim() === '' ? undefined : String(v).trim());
+    const totalCents = typed(b.total) !== undefined ? parseAmount(b.total) : parsed.totalCents;
+    const final = {
+      ...parsed,
+      invoiceNo: typed(b.invoice_no) ?? parsed.invoiceNo,
+      periodFrom: typed(b.period_from) ?? parsed.periodFrom,
+      periodTo: typed(b.period_to) ?? parsed.periodTo,
+      issuedAt: typed(b.issued_at) ?? parsed.issuedAt ?? null,
+      kwhTotal: typed(b.kwh_total) !== undefined ? num(b.kwh_total) : parsed.kwhTotal,
+      totalCents,
+    };
+    // Typed total different from the PDF lines: drop the lines rather than show lines that don't add up
+    const sum = (final.items ?? []).reduce((s, i) => s + i.amountCents, 0);
+    if (final.items?.length && Math.abs(sum - totalCents) > 1) final.items = [];
+    if (final.periodFrom && final.periodTo && !final.days) {
+      final.days = Math.round((Date.parse(final.periodTo) - Date.parse(final.periodFrom)) / 86400000);
+    }
+    const pdfPath = req.file ? svc.saveFile(req.file.buffer, 'pdf', `gas-${final.invoiceNo ?? 'manual'}`) : null;
+    const { bill } = svc.createGasBill({ parsed: final, pdfPath, source: 'manual' });
+    res.redirect(`/bills/${bill.id}`);
   });
 
   web.post('/bills', auth.admin, upload.single('photo'), (req, res) => {
@@ -313,7 +365,14 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
   });
 
   web.get('/bills/:id', (req, res) => {
-    res.render('bill', { ...svc.billDetail(Number(req.params.id)), msg: req.query.msg, n8nConfigured: !!config.n8nSendWebhookUrl });
+    const detail = svc.billDetail(Number(req.params.id));
+    const locals = { ...detail, msg: req.query.msg, n8nConfigured: !!config.n8nSendWebhookUrl };
+    if (detail.bill.utility === 'gas') {
+      // Gas is ours only: to the neighbor (and in the "see as neighbor" preview) it does not exist.
+      if (res.locals.user.isNeighbor) throw new HttpError(404, `Bill ${req.params.id} not found.`);
+      return res.render('bill-gas', locals);
+    }
+    res.render('bill', locals);
   });
 
   web.post('/bills/:id/reading', auth.admin, upload.single('photo'), (req, res) => {
@@ -327,7 +386,8 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
 
   web.post('/bills/:id/send', auth.admin, async (req, res) => {
     const id = Number(req.params.id);
-    if (!svc.message(id).split_vars) throw new HttpError(409, 'Calculate the split first.');
+    const m = svc.message(id);
+    if (!m.split_vars && !m.gas_vars) throw new HttpError(409, 'Calculate the split first.');
     const roles = req.body.only === 'neighbor' ? ['neighbor'] : undefined;
     let msg;
     try {
@@ -338,7 +398,7 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
       const names = svc.message(id).recipients.filter((r) => !roles || roles.includes(r.role)).map((r) => r.name).join(', ');
       msg = req.t('msg.sentTo', { names });
     } catch (e) {
-      if (!e.status) throw e;
+      if (!e.status || e instanceof HttpError) throw e; // only n8n failures become a message on the page
       msg = req.t('msg.n8nFailed', { status: e.status });
     }
     res.redirect(`/bills/${id}?msg=${encodeURIComponent(msg)}`);
@@ -401,12 +461,13 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
   web.post('/bills/:id/edit', auth.admin, (req, res) => {
     const id = Number(req.params.id);
     const b = req.body;
+    const gas = svc.getBill(id).utility === 'gas';
     const labels = list(b.line_label);
     const kinds = list(b.line_kind);
     const amounts = list(b.line_amount);
     const keys = list(b.line_key);
     const items = labels
-      .map((label, i) => ({ key: keys[i] || 'other', label: String(label).trim(), kind: kinds[i], raw: String(amounts[i] ?? '').trim() }))
+      .map((label, i) => ({ key: keys[i] || 'other', label: String(label).trim(), kind: gas ? 'gas' : kinds[i], raw: String(amounts[i] ?? '').trim() }))
       .filter((it) => it.label || it.raw) // blank rows are ignored
       .map(({ raw, ...it }) => ({ ...it, amountCents: parseAmount(raw) }));
     const { recalculated } = admin.updateBill(id, {

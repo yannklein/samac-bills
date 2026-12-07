@@ -44,6 +44,15 @@ export function makeAdmin({ db, svc, dataDir }) {
   function recompute(billId, { neighborKwh } = {}) {
     const bill = svc.getBill(billId);
     const split = db.prepare('SELECT * FROM splits WHERE bill_id = ?').get(bill.id);
+    if (bill.utility === 'gas') {
+      // Gas: Marcela 1/3, Yann & Adriana 2/3 of the total, nothing else to recalculate.
+      db.transaction(() => {
+        svc.saveGasSplit(bill);
+        db.prepare(`UPDATE bills SET status = 'ready', status_note = NULL WHERE id = ?`).run(bill.id);
+        db.prepare('DELETE FROM payments WHERE bill_id = ?').run(bill.id);
+      })();
+      return true;
+    }
     if (!split) return false;
     const confirmed = db.prepare(`SELECT * FROM readings WHERE bill_id = ? AND status = 'confirmed' ORDER BY id DESC LIMIT 1`).get(bill.id);
     const prev = svc.previousReading(bill);
@@ -75,7 +84,7 @@ export function makeAdmin({ db, svc, dataDir }) {
     db.prepare(`INSERT INTO readings (bill_id, reading_kwh, source, status) VALUES (NULL, ?, 'seed', 'seed')`).run(value);
     const recalculated = [];
     const skippedSent = [];
-    for (const b of db.prepare(`SELECT b.id, b.invoice_no, b.status FROM bills b JOIN splits s ON s.bill_id = b.id`).all()) {
+    for (const b of db.prepare(`SELECT b.id, b.invoice_no, b.status FROM bills b JOIN splits s ON s.bill_id = b.id WHERE b.utility = 'luz'`).all()) {
       if (svc.previousReading(svc.getBill(b.id))?.status !== 'seed') continue;
       if (b.status === 'sent') skippedSent.push(b.invoice_no);
       else if (recompute(b.id)) recalculated.push(b.invoice_no);
@@ -88,12 +97,16 @@ export function makeAdmin({ db, svc, dataDir }) {
     const invoiceNo = String(f.invoice_no ?? '').trim();
     if (!invoiceNo) throw new HttpError(422, 'Missing invoice number.');
     if (!f.period_from || !f.period_to) throw new HttpError(422, 'Missing billing period.');
-    if (!(f.total_cents > 0) || !(f.kwh_total > 0)) throw new HttpError(422, 'Total and kWh must be greater than 0.');
-    if (!f.items?.length) throw new HttpError(422, 'A bill needs at least one line.');
-    const bad = f.items.filter((i) => !['fixed', 'variable', 'tax'].includes(i.kind) || !Number.isFinite(i.amountCents) || !i.label);
+    const gas = bill.utility === 'gas';
+    if (!(f.total_cents > 0)) throw new HttpError(422, 'The total must be greater than 0.');
+    if (!gas && !(f.kwh_total > 0)) throw new HttpError(422, 'Total and kWh must be greater than 0.');
+    // Gas lines are informational (the split only uses the total) and may be left empty.
+    if (!gas && !f.items?.length) throw new HttpError(422, 'A bill needs at least one line.');
+    const kinds = gas ? ['gas'] : ['fixed', 'variable', 'tax'];
+    const bad = f.items.filter((i) => !kinds.includes(i.kind) || !Number.isFinite(i.amountCents) || !i.label);
     if (bad.length) throw new HttpError(422, `Check these lines (label, split type and amount): ${bad.map((i) => i.label || '(no label)').join(', ')}`);
     const sum = f.items.reduce((s, i) => s + i.amountCents, 0);
-    if (Math.abs(sum - f.total_cents) > 1) {
+    if (f.items.length && Math.abs(sum - f.total_cents) > 1) {
       throw new HttpError(422, `Lines add up to €${(sum / 100).toFixed(2)}, but the total is €${(f.total_cents / 100).toFixed(2)}.`);
     }
     if (db.prepare('SELECT 1 FROM bills WHERE invoice_no = ? AND id != ?').get(invoiceNo, bill.id)) {
@@ -101,7 +114,7 @@ export function makeAdmin({ db, svc, dataDir }) {
     }
     db.prepare(`UPDATE bills SET invoice_no = ?, period_from = ?, period_to = ?, days = ?, issued_at = ?,
         total_cents = ?, kwh_total = ?, items_json = ? WHERE id = ?`)
-      .run(invoiceNo, f.period_from, f.period_to, f.days || null, f.issued_at || null, f.total_cents, f.kwh_total, JSON.stringify(f.items), bill.id);
+      .run(invoiceNo, f.period_from, f.period_to, f.days || null, f.issued_at || null, f.total_cents, f.kwh_total ?? 0, JSON.stringify(f.items), bill.id);
     return { recalculated: recompute(bill.id) };
   }
 

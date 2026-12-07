@@ -3,6 +3,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { splitLuz } from './splitLuz.js';
+import { splitGas } from './parseGasBill.js';
 import { formatEurPlain } from './money.js';
 
 export class HttpError extends Error {
@@ -16,6 +17,9 @@ export class HttpError extends Error {
 const OPEN = ['awaiting_reading', 'awaiting_confirmation'];
 const fmtDate = (iso) => (iso ? iso.split('-').reverse().join('/') : '');
 const fmtKwh = (n) => (n == null ? '' : String(Math.round(n * 1000) / 1000));
+const HOME = ['yann', 'adriana', 'marcela'];
+// Utilities: 'luz' (electricity, shared with the neighbor by meter reading) and
+// 'gas' (only our apartment: Marcela 1/3, Yann & Adriana 2/3, no reading, the neighbor never sees it).
 
 export function makeService({ db, dataDir, publicUrl = '' }) {
   const filesDir = path.join(dataDir, 'files');
@@ -44,7 +48,7 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
     return (
       db.prepare(`
         SELECT r.* FROM readings r JOIN bills b ON b.id = r.bill_id
-        WHERE r.status = 'confirmed' AND b.id != ? AND b.period_to < ?
+        WHERE r.status = 'confirmed' AND b.utility = 'luz' AND b.id != ? AND b.period_to < ?
         ORDER BY b.period_to DESC, r.id DESC LIMIT 1`).get(bill.id, bill.period_to) ??
       db.prepare(`SELECT * FROM readings WHERE status = 'seed' ORDER BY id DESC LIMIT 1`).get() ??
       null
@@ -70,8 +74,8 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
 
     let superseded = [];
     const id = db.transaction(() => {
-      superseded = db.prepare(`SELECT id, invoice_no FROM bills WHERE status IN ('awaiting_reading','awaiting_confirmation')`).all();
-      db.prepare(`UPDATE bills SET status = 'superseded', status_note = ? WHERE status IN ('awaiting_reading','awaiting_confirmation')`)
+      superseded = db.prepare(`SELECT id, invoice_no FROM bills WHERE utility = 'luz' AND status IN ('awaiting_reading','awaiting_confirmation')`).all();
+      db.prepare(`UPDATE bills SET status = 'superseded', status_note = ? WHERE utility = 'luz' AND status IN ('awaiting_reading','awaiting_confirmation')`)
         .run(`Replaced by ${parsed.invoiceNo}`);
       return db.prepare(`
         INSERT INTO bills (invoice_no, period_from, period_to, days, issued_at, total_cents, kwh_total, items_json, pdf_path, source, status)
@@ -82,6 +86,40 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
     return { bill: getBill(id), superseded };
   }
 
+  /** Gas split row: no neighbor share, the whole bill is ours (Marcela 1/3, Yann & Adriana 2/3). */
+  function saveGasSplit(bill) {
+    const s = splitGas(bill.total_cents);
+    db.prepare(`
+      INSERT INTO splits (bill_id, previous_reading_kwh, reading_kwh, neighbor_kwh, home_kwh, breakdown_json, neighbor_cents, home_cents, marcela_cents, yann_adriana_cents, computed_at, sent_at)
+      VALUES (?, NULL, NULL, 0, ?, ?, 0, ?, ?, ?, datetime('now'), NULL)
+      ON CONFLICT(bill_id) DO UPDATE SET home_kwh = excluded.home_kwh, breakdown_json = excluded.breakdown_json,
+        home_cents = excluded.home_cents, marcela_cents = excluded.marcela_cents, yann_adriana_cents = excluded.yann_adriana_cents,
+        computed_at = excluded.computed_at, sent_at = NULL, sent_to = NULL`)
+      .run(bill.id, bill.kwh_total ?? 0, JSON.stringify({ utility: 'gas', ...s }), s.totalCents, s.marcelaCents, s.yannAdrianaCents);
+  }
+
+  /** New gas bill: split right away (no meter reading), status "ready" to be sent to Yann, Adriana and Marcela. */
+  function createGasBill({ parsed, pdfBuffer, pdfPath, source }) {
+    if (!parsed.invoiceNo) throw new HttpError(422, 'Missing invoice number.');
+    if (!parsed.periodFrom || !parsed.periodTo) throw new HttpError(422, 'Missing billing period.');
+    if (!(parsed.totalCents > 0)) throw new HttpError(422, 'Missing total.');
+    if (db.prepare('SELECT 1 FROM bills WHERE invoice_no = ?').get(parsed.invoiceNo)) {
+      throw new HttpError(409, `Bill ${parsed.invoiceNo} already exists.`);
+    }
+    const storedPdf = pdfPath ?? (pdfBuffer ? saveFile(pdfBuffer, 'pdf', `gas-${parsed.invoiceNo}`) : null);
+    const id = db.transaction(() => {
+      const billId = db.prepare(`
+        INSERT INTO bills (utility, invoice_no, period_from, period_to, days, issued_at, total_cents, kwh_total, items_json, pdf_path, source, status, status_note)
+        VALUES ('gas', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'ready', ?)`)
+        .run(parsed.invoiceNo, parsed.periodFrom, parsed.periodTo, parsed.days ?? null, parsed.issuedAt ?? null,
+          parsed.totalCents, parsed.kwhTotal ?? 0, JSON.stringify(parsed.items ?? []), storedPdf, source,
+          parsed.warnings?.length ? parsed.warnings.join(' ') : null).lastInsertRowid;
+      saveGasSplit(getBill(billId));
+      return billId;
+    })();
+    return { bill: getBill(id) };
+  }
+
   /** Role ('yann' | 'adriana' | 'marcela' | 'neighbor') of a WhatsApp number, or null. */
   function roleByPhone(phone) {
     const digits = String(phone ?? '').replace(/\D/g, '');
@@ -90,15 +128,16 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
   }
 
   function latestBill() {
-    return db.prepare(`SELECT * FROM bills WHERE status != 'superseded' ORDER BY period_to DESC, id DESC LIMIT 1`).get() ?? null;
+    return db.prepare(`SELECT * FROM bills WHERE utility = 'luz' AND status != 'superseded' ORDER BY period_to DESC, id DESC LIMIT 1`).get() ?? null;
   }
 
   function openBill() {
-    return db.prepare(`SELECT * FROM bills WHERE status IN ('awaiting_reading','awaiting_confirmation') ORDER BY period_to DESC, id DESC LIMIT 1`).get() ?? null;
+    return db.prepare(`SELECT * FROM bills WHERE utility = 'luz' AND status IN ('awaiting_reading','awaiting_confirmation') ORDER BY period_to DESC, id DESC LIMIT 1`).get() ?? null;
   }
 
   function addCandidate(billId, { reading, photoBuffer, photoExt = 'jpg', confidence, source = 'vision', force = false }) {
     const bill = getBill(billId);
+    if (bill.utility !== 'luz') throw new HttpError(409, 'Meter readings are only for electricity bills.');
     if (!force && !OPEN.includes(bill.status)) throw new HttpError(409, `Bill ${bill.invoice_no} is not waiting for a reading (status: ${bill.status}).`);
     if (reading != null && !Number.isFinite(reading)) throw new HttpError(422, 'Invalid reading.');
     const photo = photoBuffer ? saveFile(photoBuffer, photoExt, `meter-${bill.invoice_no}`) : null;
@@ -124,6 +163,7 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
    */
   function confirm(billId, { reading, neighborKwh, source = 'typed', expectReading, override = false, photoPath }) {
     const bill = getBill(billId);
+    if (bill.utility !== 'luz') throw new HttpError(409, 'Meter readings are only for electricity bills.');
     const isOverride = override || source === 'override' || source === 'manual';
     const lastCandidate = db.prepare(`SELECT * FROM readings WHERE bill_id = ? AND status = 'candidate' ORDER BY id DESC LIMIT 1`).get(bill.id);
     if (expectReading != null) {
@@ -206,11 +246,28 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
     const bill = getBill(billId);
     const split = db.prepare('SELECT * FROM splits WHERE bill_id = ?').get(bill.id);
     const ppl = people();
-    const recipients = ['yann', 'adriana', 'marcela', 'neighbor']
+    const isGas = bill.utility === 'gas';
+    const recipients = (isGas ? HOME : [...HOME, 'neighbor'])
       .filter((r) => ppl[r]?.wa_phone)
       .map((r) => ({ role: r, name: ppl[r].name, wa_phone: ppl[r].wa_phone }));
+    if (isGas) {
+      return {
+        bill_id: bill.id, utility: 'gas', invoice_no: bill.invoice_no, status: bill.status,
+        url: `${publicUrl}/bills/${bill.id}`,
+        yann: ppl.yann ? { name: ppl.yann.name, wa_phone: ppl.yann.wa_phone } : null,
+        recipients,
+        // [from, to, total, kWh, marcela, yann & adriana, url]
+        gas_vars: split
+          ? [fmtDate(bill.period_from), fmtDate(bill.period_to), formatEurPlain(bill.total_cents), fmtKwh(bill.kwh_total),
+              formatEurPlain(split.marcela_cents), formatEurPlain(split.yann_adriana_cents), `${publicUrl}/bills/${bill.id}`]
+          : null,
+        split_vars: null,
+        neighbor_vars: null,
+      };
+    }
     return {
       bill_id: bill.id,
+      utility: 'luz',
       invoice_no: bill.invoice_no,
       status: bill.status,
       url: `${publicUrl}/bills/${bill.id}`,
@@ -235,11 +292,13 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
     };
   }
 
-  function listBills() {
+  /** All bills, newest first. The neighbor only ever sees electricity bills (`{ neighborView: true }`). */
+  function listBills({ neighborView = false } = {}) {
     return db.prepare(`
       SELECT b.*, s.neighbor_kwh, s.neighbor_cents, s.home_cents, s.marcela_cents, s.yann_adriana_cents, s.sent_at,
         (SELECT group_concat(payer) FROM payments p WHERE p.bill_id = b.id) AS paid_by
       FROM bills b LEFT JOIN splits s ON s.bill_id = b.id
+      ${neighborView ? "WHERE b.utility = 'luz'" : ''}
       ORDER BY b.period_to DESC, b.id DESC`).all();
   }
 
@@ -259,6 +318,7 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
   function togglePaid(billId, payer) {
     const split = db.prepare('SELECT * FROM splits WHERE bill_id = ?').get(billId);
     if (!split) throw new HttpError(409, 'No split yet.');
+    if (payer === 'neighbor' && getBill(billId).utility !== 'luz') throw new HttpError(400, 'The neighbor does not pay this bill.');
     const exists = db.prepare('SELECT 1 FROM payments WHERE bill_id = ? AND payer = ?').get(billId, payer);
     if (exists) db.prepare('DELETE FROM payments WHERE bill_id = ? AND payer = ?').run(billId, payer);
     else {
@@ -276,7 +336,7 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
   }
 
   return {
-    filesDir, saveFile, getBill, people, roleByPhone, latestBill, previousReading, createBill, openBill, addCandidate,
+    filesDir, saveFile, getBill, people, roleByPhone, latestBill, previousReading, createBill, createGasBill, saveGasSplit, openBill, addCandidate,
     confirm, markSent, message, listBills, billDetail, togglePaid, latestReadingForNew,
   };
 }

@@ -15,7 +15,7 @@ function setup({ handle, fetchMessages }) {
   const sent = [];
   const mail = makeMailChecker({
     db, log: quiet, fetchMessages,
-    inbound: { handleEndesaEmail: handle },
+    inbound: { handleBillEmail: handle },
     sendOutbox: async (outbox) => { sent.push(...outbox); },
     noticeToYann: (text) => [{ notice: text }],
   });
@@ -118,14 +118,14 @@ test('end to end: Endesa email in the inbox -> bill in the app -> notice through
 
     const r = await fetch(`${base}/admin/mail-check`, { method: 'POST', redirect: 'manual' });
     assert.equal(r.status, 302);
-    assert.match(decodeURIComponent(r.headers.get('location')), /1 Endesa email\(s\), newly handled: bill_created/);
+    assert.match(decodeURIComponent(r.headers.get('location')), /1 bill email\(s\), newly handled: bill_created/);
     assert.equal(ctx.svc.listBills().length, 1);
     assert.equal(webhookCalls.length, 1);
     assert.equal(webhookCalls[0].outbox[0].body.template.name, 'samac_notice');
 
     const page = await (await fetch(`${base}/admin`)).text();
     assert.match(page, /Bill created/);
-    assert.match(page, /✓ OK · 1 Endesa email/);
+    assert.match(page, /✓ OK · 1 bill email/);
 
     await fetch(`${base}/admin/mail-check`, { method: 'POST', redirect: 'manual' });
     assert.equal(ctx.svc.listBills().length, 1, 'no duplicate bill');

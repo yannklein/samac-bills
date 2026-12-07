@@ -6,6 +6,7 @@ import { TEMPLATES } from './whatsapp.js';
 import { parseReading } from './parseReading.js';
 import { extractDownloadLink, downloadBillPdf, EndesaError } from './endesa.js';
 import { parseEndesaBill } from './parseEndesaBill.js';
+import { parseGasBill } from './parseGasBill.js';
 import { pdfText } from './pdf.js';
 import { formatEur } from './money.js';
 
@@ -13,7 +14,7 @@ const HOME = ['yann', 'adriana', 'marcela'];
 const fmtDate = (iso) => (iso ? iso.split('-').reverse().join('/') : '');
 const HELP = 'Commands: "reading 12345" (neighbor meter reading), "kwh 100" (neighbor kWh directly), "status".';
 
-export function makeInbound({ svc, wa, publicUrl, endesaNie, fetchImpl = fetch, neighborSendsPhoto = false }) {
+export function makeInbound({ svc, wa, publicUrl, endesaNie, gasNie, fetchImpl = fetch, neighborSendsPhoto = false }) {
   const people = () => svc.people();
 
   /** Message to Yann: free text if he just wrote (24h window open), else the notice template. */
@@ -29,8 +30,23 @@ export function makeInbound({ svc, wa, publicUrl, endesaNie, fetchImpl = fetch, 
     return HOME.filter((r) => ppl[r]?.wa_phone).map((r) => wa.template(ppl[r].wa_phone, TEMPLATES.notice, [text]));
   }
 
+  /** Gas bill text for the notice template (one line: template variables may not contain newlines). */
+  function gasText(m) {
+    const ppl = people();
+    const [from, to, total, kwh, marcela, yannAdriana, url] = m.gas_vars;
+    const yann = ppl.yann?.name ?? 'Yann';
+    return `🔥 Gas bill ${from} – ${to}: €${total}${kwh ? ` (${kwh} kWh)` : ''}. ` +
+      `${ppl.marcela?.name ?? 'Marcela'} pays €${marcela} to ${yann} (1/3), ${yann} & ${ppl.adriana?.name ?? 'Adriana'} €${yannAdriana} (2/3). ` +
+      `Bill and PDF: ${url}`;
+  }
+
+  /** The split messages of a bill. Gas goes only to Yann, Adriana and Marcela, never to the neighbor. */
   function splitOutbox(billId, roles) {
     const m = svc.message(billId);
+    if (m.utility === 'gas') {
+      return m.recipients.filter((r) => !roles || roles.includes(r.role))
+        .map((r) => wa.template(r.wa_phone, TEMPLATES.notice, [gasText(m)]));
+    }
     return m.recipients.filter((r) => !roles || roles.includes(r.role)).map((r) => (r.role === 'neighbor'
       ? wa.template(r.wa_phone, TEMPLATES.neighborSplit, m.neighbor_vars)
       : wa.template(r.wa_phone, TEMPLATES.split, m.split_vars)));
@@ -216,5 +232,42 @@ export function makeInbound({ svc, wa, publicUrl, endesaNie, fetchImpl = fetch, 
     }
   }
 
-  return { handleWhatsApp, handleEndesaEmail, splitOutbox, noticeToYann: (text) => toYann(text) };
+  /** New Energía XXI email -> download + parse the gas bill -> split -> WhatsApp to Yann, Adriana and Marcela. */
+  async function handleGasEmail({ html }) {
+    // "Gas" is only an icon in the real email (<img src="…/iconoGas.png" alt="Gas">): count alt texts as text.
+    const text = String(html ?? '').replace(/<img\b[^>]*\balt="([^"]*)"[^>]*>/gi, ' $1 ').replace(/<[^>]+>/g, ' ');
+    if (!/\bgas\b/i.test(text) || !/factura/i.test(text)) return { outbox: [], action: 'ignored_not_gas' };
+    const link = extractDownloadLink(html);
+    if (!link) {
+      const error = 'Energía XXI email without a download link.';
+      return { outbox: toYann(`${error} Add the gas bill by hand: ${publicUrl}/bills/new-gas`), action: 'no_link', error, ...noYannWarning() };
+    }
+    try {
+      const pdf = await downloadBillPdf(link, gasNie || endesaNie, { fetchImpl });
+      const parsed = parseGasBill(await pdfText(pdf));
+      if (parsed.errors.length) {
+        const pdfPath = svc.saveFile(pdf, 'pdf', 'gas-error');
+        throw new HttpError(422, `${parsed.errors.join(' ')} (PDF saved: ${pdfPath})`);
+      }
+      const { bill } = svc.createGasBill({ parsed, pdfBuffer: pdf, source: 'auto' });
+      const outbox = splitOutbox(bill.id);
+      if (parsed.warnings.length) outbox.push(...toYann(`Gas bill ${bill.invoice_no}: ${parsed.warnings.join(' ')} ${publicUrl}/bills/${bill.id}`));
+      return { outbox, bill_id: bill.id, mark_sent_bill_id: outbox.length ? bill.id : undefined, action: 'bill_created', ...noYannWarning() };
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 409) return { outbox: [], action: 'duplicate' };
+      if (!(e instanceof HttpError || e instanceof EndesaError)) console.error(e);
+      if (e.debugHtml) {
+        const debugPath = svc.saveFile(Buffer.from(e.debugHtml), 'html', 'energiaxxi-debug');
+        e.message += ` Page saved: ${publicUrl}/files/${debugPath}`;
+      }
+      return { outbox: toYann(`Could not process the gas bill: ${e.message} Add it by hand: ${publicUrl}/bills/new-gas`), action: 'error', error: e.message, ...noYannWarning() };
+    }
+  }
+
+  /** Route a bill email by sender: Energía XXI = gas, anything else (Endesa) = electricity. */
+  function handleBillEmail({ from, html }) {
+    return /energiaxxi\.com/i.test(from ?? '') ? handleGasEmail({ html }) : handleEndesaEmail({ html });
+  }
+
+  return { handleWhatsApp, handleEndesaEmail, handleGasEmail, handleBillEmail, splitOutbox, noticeToYann: (text) => toYann(text) };
 }

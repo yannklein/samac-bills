@@ -1,0 +1,27 @@
+Energía XXI Comercializadora de Referencia S.L.U.
+DATOS DE LA FACTURA
+IMPORTE FACTURA: 51,88 €
+Nº de factura: S26CON000000001
+Fecha emisión factura: 28/11/2026
+Periodo de facturación: del 13/10/2026 al 24/11/2026 (43 días)
+RESUMEN DE LA FACTURA Y DATOS DE PAGO
+Fijo 5,41 €
+Variable 35,09 €
+Otros 0,82 €
+Impuestos 10,56 €
+Total 51,88 €
+INFORMACIÓN DEL CONSUMO GAS
+De 13/10/2026 a 24/11/2026 (43 días)
+Consumo Total 668,000 kWh
+Tipo de gas: Gas natural
+DETALLE DE LA FACTURA
+GAS NATURAL
+Término Fijo Gas 43 días x 0,125918 Eur/día 5,41 €
+Término Energía Gas 668,00 kWh x 0,052525 Eur/kWh 35,09 €
+Alquiler de Equipos Gas 0,82 €
+Impto.HC general (#) 668,00 kWh x 0,002340 Eur/kWh 1,56 €
+Importe total 42,88 €
+IVA normal (21%) 21 % s/ 42,88 9,00 €
+TOTAL IMPORTE FACTURA 51,88 €
+LECTURAS Y CONSUMOS
+Consumo 668,00 kWh

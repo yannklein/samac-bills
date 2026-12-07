@@ -2,11 +2,14 @@
 
 Splits the shared Endesa electricity bill between our apartment and the neighbor's, and between
 Marcela (1/3) and Yann & Adriana (2/3). Everyone pays Yann (the bill is debited from his account).
+Also splits the Energía XXI **gas** bill, which is ours only: Marcela 1/3, Yann & Adriana 2/3 (see *Gas* below).
 
 ```
 Endesa email ──► app checks iCloud every 15 min ──► download PDF (NIE) + parse ──► WhatsApp template to neighbor
 neighbor photo ──► n8n (WhatsApp Trigger + Claude reads meter) ──► app ──► "I read 12445 kWh, correct?" [Yes] [No]
 [Yes] ──► app computes split ──► WhatsApp template to all 4 ──► samac-bills.yannklein.dev (breakdown + evidence)
+
+Energía XXI email ──► same inbox check ──► download PDF (NIE) + parse ──► split 1/3 – 2/3 ──► WhatsApp to Yann, Adriana, Marcela
 ```
 
 - **App** (this repo): Node 24 + Express + SQLite. Source of truth for bills, readings, evidence (PDF + meter
@@ -31,6 +34,27 @@ Example (Oct 2026, €70.48, neighbor 100 of 233.251 kWh): neighbor €32.28 · 
 
 Unknown bill lines (a new service, a rectified bill) or line items not adding up to the total stop the
 automation and notify Yann; create it by hand at `/bills/new` (upload PDF → fix/classify lines → reading → save).
+
+## Gas
+
+Gas (Energía XXI, TUR contract) is shared only inside our apartment: **Marcela pays 1/3 of the total to Yann,
+Yann & Adriana the rest** (rounding goes to Yann & Adriana so it always adds up). No meter reading is needed, so
+the whole thing is automatic:
+
+1. The inbox check also looks for emails from `factura@factura.energiaxxi.com` (`GAS_MAIL_FROM`).
+2. Its "Descargar factura" image button leads to the same NIE page as Endesa, on `cloud.digital.energiaxxi.com`
+   (NIE: `GAS_NIE`, defaults to `ENDESA_NIE`: same contract holder).
+3. The PDF is parsed (`src/parseGasBill.js`: invoice, period, total, kWh; the lines are only shown for information).
+4. The bill is created already split, the `samac_notice` template goes to Yann, Adriana and Marcela
+   ("🔥 Gas bill … Marcela pays €X to Yann (1/3), Yann & Adriana €Y (2/3). Bill and PDF: <link>"), and the bill is
+   marked sent.
+
+**The neighbor sees no change**: no WhatsApp, gas bills are not in their list, `/bills/<gas id>` and the gas PDF are
+404 for them (also in the "See as …" preview), and their pages render exactly as before (tested in `test/gas.test.js`).
+Gas bills never replace or block the electricity bill waiting for a meter photo.
+
+If the download or parsing fails, Yann gets a notice with a link to `/bills/new-gas` (upload the PDF and/or type the
+invoice number, period and total), then sends it from the bill page.
 
 ## WhatsApp conversation
 

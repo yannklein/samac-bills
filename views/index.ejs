@@ -1,7 +1,7 @@
 <%- include('partials/head', { title: user.isNeighbor ? t('list.titleNeighbor') : t('list.title') }) %>
 <div class="row between">
   <h1><%= user.isNeighbor ? t('list.titleNeighbor') : t('list.title') %></h1>
-  <% if (user.isAdmin) { %><span class="row"><a class="button secondary" href="/?view=neighbor"><%= t('preview.seeListAs', { name: names.neighbor }) %></a><a class="button" href="/bills/new"><%= t('list.newBill') %></a></span><% } %>
+  <% if (user.isAdmin) { %><span class="row"><a class="button secondary" href="/?view=neighbor"><%= t('preview.seeListAs', { name: names.neighbor }) %></a><a class="button" href="/bills/new"><%= t('list.newBill') %></a><a class="button secondary" href="/bills/new-gas"><%= t('list.newGasBill') %></a></span><% } %>
 </div>
 <% if (user.isNeighbor) { %><p><%= t('list.hiNeighbor', { name: names.neighbor }) %></p><% } %>
 <% if (!bills.length) { %>
@@ -13,11 +13,11 @@
     <tr><th><%= t('list.period') %></th><th class="num"><%= t('list.total') %></th><th class="num"><%= user.isNeighbor ? t('list.yourShare') : names.neighbor %></th><% if (!user.isNeighbor) { %><th class="num"><%= names.marcela %></th><th class="num"><%= t('list.yannAdriana', { yann: names.yann, adriana: names.adriana }) %></th><% } %><th><%= t('list.status') %></th></tr>
   </thead>
   <tbody>
-  <% for (const b of bills) { const paid = (b.paid_by || '').split(','); %>
+  <% for (const b of bills) { const paid = (b.paid_by || '').split(','); const gas = b.utility === 'gas'; %>
     <tr class="clickable <%= b.status === 'superseded' ? 'dim' : '' %>" onclick="location.href='/bills/<%= b.id %><%= previewQs %>'">
-      <td><a href="/bills/<%= b.id %><%= previewQs %>"><%= fmtDate(b.period_from) %> – <%= fmtDate(b.period_to) %></a><br><small class="muted"><%= b.invoice_no %><%= b.source === 'manual' && !user.isNeighbor ? ' · ' + t('list.manual') : '' %></small></td>
+      <td><a href="/bills/<%= b.id %><%= previewQs %>"><% if (!user.isNeighbor) { %><span title="<%= gas ? t('list.gas') : t('list.luz') %>"><%= gas ? '🔥' : '⚡' %></span> <% } %><%= fmtDate(b.period_from) %> – <%= fmtDate(b.period_to) %></a><br><small class="muted"><%= b.invoice_no %><%= b.source === 'manual' && !user.isNeighbor ? ' · ' + t('list.manual') : '' %></small></td>
       <td class="num"><%= formatEur(b.total_cents) %></td>
-      <td class="num"><%= b.neighbor_cents != null ? formatEur(b.neighbor_cents) : '—' %><% if (paid.includes('neighbor')) { %> <span class="paid" title="<%= t('list.paid') %>">✓</span><% } %><br><small class="muted"><%= b.neighbor_kwh != null ? fmtKwh(b.neighbor_kwh) : '' %></small></td>
+      <td class="num"><%= b.neighbor_cents != null && !gas ? formatEur(b.neighbor_cents) : '—' %><% if (paid.includes('neighbor')) { %> <span class="paid" title="<%= t('list.paid') %>">✓</span><% } %><br><small class="muted"><%= b.neighbor_kwh != null ? fmtKwh(b.neighbor_kwh) : '' %></small></td>
       <% if (!user.isNeighbor) { %>
       <td class="num"><%= b.marcela_cents != null ? formatEur(b.marcela_cents) : '—' %><% if (paid.includes('marcela')) { %> <span class="paid" title="<%= t('list.paid') %>">✓</span><% } %></td>
       <td class="num"><%= b.yann_adriana_cents != null ? formatEur(b.yann_adriana_cents) : '—' %></td>

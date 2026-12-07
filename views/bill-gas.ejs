@@ -1,0 +1,81 @@
+<%- include('partials/head', { title: bill.invoice_no }) %>
+<%
+  // Gas bill: shared only inside our apartment (never shown to the neighbor).
+  const paid = Object.fromEntries(payments.map((p) => [p.payer, p]));
+  const waRoles = ['yann', 'adriana', 'marcela'].filter((r) => people[r]?.wa_phone);
+  const ownerOf = (phone, role) => waRoles.find((o) => o !== role && people[o].wa_phone === phone);
+%>
+<p><a href="/"><%= t('bill.backPayments') %></a></p>
+<div class="row between">
+  <h1><%= t('gas.title', { from: fmtDate(bill.period_from), to: fmtDate(bill.period_to) }) %></h1>
+  <span class="badge s-<%= bill.status %>"><%= STATUS_TEXT[bill.status] %></span>
+</div>
+<p class="muted"><%= t('gas.meta', { invoice: bill.invoice_no, issued: fmtDate(bill.issued_at), days: bill.days || '—', kwh: fmtKwh(bill.kwh_total) }) %> · <%= bill.source === 'manual' ? t('bill.byHand') : t('bill.automatic') %><%= bill.status_note ? ' · ' + bill.status_note : '' %></p>
+
+<% if (split) { %>
+<section class="cards">
+  <div class="card"><div class="label"><%= t('gas.total') %></div><div class="amount"><%= formatEur(bill.total_cents) %></div><div class="muted"><%= fmtKwh(bill.kwh_total) %></div></div>
+  <div class="card"><div class="label"><%= t('bill.oneThird', { name: names.marcela, yann: names.yann }) %></div><div class="amount"><%= formatEur(split.marcela_cents) %></div>
+    <% if (user.isAdmin) { %><form method="post" action="/bills/<%= bill.id %>/paid"><input type="hidden" name="payer" value="marcela"><button class="link"><%= paid.marcela ? t('bill.paid') : t('bill.markPaid') %></button></form><% } else if (paid.marcela) { %><div class="paid"><%= t('bill.paid') %></div><% } %>
+  </div>
+  <div class="card"><div class="label"><%= t('bill.twoThirds', { yann: names.yann, adriana: names.adriana }) %></div><div class="amount"><%= formatEur(split.yann_adriana_cents) %></div></div>
+</section>
+<div class="sent-to small">
+  <strong><%= t('bill.sentTitle') %>:</strong>
+  <% for (const r of waRoles) { const s = split.sentTo[r]; const p = people[r]; const dup = ownerOf(p.wa_phone, r); %>
+    <span class="sent-item <%= s ? 'ok' : 'muted' %>"><%= s ? '✓' : '○' %> <%= p.name %> (…<%= String(p.wa_phone).slice(-4) %>) · <%= s ? t('bill.sentAt', { date: s.at.slice(0, 16) }) : t('bill.notSentYet') %><% if (dup) { %> <span class="error"><%= t('bill.sameNumber', { name: people[dup].name }) %></span><% } %></span>
+  <% } %>
+  <span class="muted"><%= t('bill.calculatedOn', { date: split.computed_at }) %></span>
+</div>
+<% } %>
+
+<% if (bill.items.length) { %>
+<h2><%= t('bill.breakdown') %></h2>
+<div class="table-wrap">
+<table class="breakdown">
+  <thead><tr><th><%= t('bill.colLine') %></th><th class="num"><%= t('bill.colBill') %></th></tr></thead>
+  <tbody>
+    <% for (const l of bill.items) { %>
+      <tr><td><%= l.label %></td><td class="num"><%= formatEur(l.amountCents) %></td></tr>
+    <% } %>
+    <tr class="total"><td><%= t('bill.total') %></td><td class="num"><%= formatEur(bill.total_cents) %></td></tr>
+  </tbody>
+</table>
+</div>
+<% } %>
+<p class="muted small"><%= t('gas.note', { marcela: names.marcela, yann: names.yann, adriana: names.adriana }) %></p>
+
+<h2><%= t('bill.evidence') %></h2>
+<div class="evidence">
+  <div>
+    <h3><%= t('gas.pdf') %></h3>
+    <% if (bill.pdf_path) { %><a class="button secondary" href="/files/<%= bill.pdf_path %>" target="_blank"><%= t('bill.openPdf') %></a><% } else { %><span class="muted"><%= t('bill.noPdf') %></span><% } %>
+  </div>
+</div>
+
+<% if (user.isAdmin) { %>
+<h2><%= t('bill.admin') %></h2>
+<div class="admin">
+  <% if (split) { %>
+  <form method="post" action="/bills/<%= bill.id %>/send" class="box" onsubmit="return confirm(<%= JSON.stringify(t('bill.sendConfirm')) %>)">
+    <h3><%= t('bill.whatsapp') %></h3>
+    <p class="muted small"><%= t('gas.sendDesc', { yann: names.yann, adriana: names.adriana, marcela: names.marcela }) %></p>
+    <button <%= n8nConfigured ? '' : 'disabled' %>><%= t('bill.send') %></button>
+    <% if (!n8nConfigured) { %><p class="muted small"><%= t('bill.n8nMissing') %></p><% } %>
+  </form>
+  <% } %>
+  <div class="box">
+    <h3><%= t('bill.billBox') %></h3>
+    <p><a class="button secondary" href="/bills/<%= bill.id %>/edit"><%= t('bill.edit') %></a></p>
+    <% if (split && bill.status !== 'sent') { %>
+    <form method="post" action="/bills/<%= bill.id %>/mark-sent" onsubmit="return confirm(<%= JSON.stringify(t('bill.markSentConfirm')) %>)">
+      <button class="link"><%= t('bill.markSent') %></button>
+    </form>
+    <% } %>
+    <form method="post" action="/bills/<%= bill.id %>/delete" onsubmit="return confirm(<%= JSON.stringify(t('bill.deleteConfirm', { invoice: bill.invoice_no })) %>)">
+      <button class="link danger"><%= t('bill.delete') %></button>
+    </form>
+  </div>
+</div>
+<% } %>
+<%- include('partials/foot') %>

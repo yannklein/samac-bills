@@ -8,7 +8,7 @@
 </head>
 <body>
 <header class="top">
-  <a href="/" class="brand"><%= t('app.brand') %></a>
+  <a href="/" class="brand"><%= user.isNeighbor ? t('app.brand') : t('app.brandHome') %></a>
   <span class="who">
     <% if (user.isAdmin) { %><a href="/admin"><%= t('nav.admin') %></a> · <% } %><%= user.email %>
     <% if (user.preview) { %>

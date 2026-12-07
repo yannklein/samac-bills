@@ -1,16 +1,17 @@
-// Download an Endesa bill PDF from the "DESCARGAR FACTURA" link of the notification email.
-// No login needed: the landing page only asks for the contract holder's NIE/NIF.
+// Download an Endesa (electricity) or Energía XXI (gas) bill PDF from the "Descargar factura" link of the
+// notification email. No login needed: the landing page only asks for the contract holder's NIE/NIF.
+// Both companies use the same platform: cloud.digital.<endesaclientes|energiaxxi>.com/ajax-validacion-doc-aviso.
 
 const UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Safari/537.36';
-const VALIDATE_URL = 'https://cloud.digital.endesaclientes.com/ajax-validacion-doc-aviso';
+const ALLOWED_LINK = /^https:\/\/[\w.-]*(endesaclientes|energiaxxi)\.com\//;
 
 export class EndesaError extends Error {}
 
-/** Find the href of the "DESCARGAR FACTURA" anchor in the email HTML. */
+/** Find the href of the "Descargar factura" anchor in the email HTML (text link, or image button with that alt). */
 export function extractDownloadLink(html) {
   const re = /<a\b[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>/gi;
   for (const [, href, inner] of String(html).matchAll(re)) {
-    const text = inner.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    const text = inner.replace(/<img\b[^>]*\balt="([^"]*)"[^>]*>/gi, ' $1 ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
     if (/DESCARGAR FACTURA/i.test(text)) return href.replace(/&amp;/g, '&');
   }
   return null;
@@ -34,8 +35,8 @@ function cookieHeader(res, jar) {
 
 export async function downloadBillPdf(link, nie, { fetchImpl = fetch } = {}) {
   if (!nie) throw new EndesaError('ENDESA_NIE is not configured.');
-  if (!/^https:\/\/[\w.-]*endesaclientes\.com\//.test(link)) {
-    throw new EndesaError('The link is not an endesaclientes.com link.');
+  if (!ALLOWED_LINK.test(link)) {
+    throw new EndesaError('The link is not an endesaclientes.com / energiaxxi.com link.');
   }
   const jar = new Map();
 
@@ -45,14 +46,19 @@ export async function downloadBillPdf(link, nie, { fetchImpl = fetch } = {}) {
   const tokens = extractTokens(html);
   if (!tokens) throw new EndesaError('Tokens not found on the download page (expired link or page changed?).');
 
+  // The landing page is on cloud.digital.endesaclientes.com (electricity) or cloud.digital.energiaxxi.com (gas);
+  // its validation endpoint is on the same host.
+  const landing = new URL(page.url || link);
+  if (!ALLOWED_LINK.test(`${landing.origin}/`)) throw new EndesaError(`The download link led to an unexpected site (${landing.host}).`);
+  const origin = `https://cloud.digital.${landing.host.endsWith('energiaxxi.com') ? 'energiaxxi' : 'endesaclientes'}.com`;
   const body = 'data=' + encodeURIComponent(JSON.stringify({ Documento: nie, ...tokens }));
-  const res = await fetchImpl(VALIDATE_URL, {
+  const res = await fetchImpl(`${origin}/ajax-validacion-doc-aviso`, {
     method: 'POST',
     headers: {
       'User-Agent': UA,
       'Content-Type': 'application/x-www-form-urlencoded',
       Referer: page.url,
-      Origin: 'https://cloud.digital.endesaclientes.com',
+      Origin: origin,
       Cookie: cookieHeader(page, jar),
     },
     body,
