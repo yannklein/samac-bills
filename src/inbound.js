@@ -14,7 +14,9 @@ const HOME = ['yann', 'adriana', 'marcela'];
 const fmtDate = (iso) => (iso ? iso.split('-').reverse().join('/') : '');
 const HELP = 'Commands: "reading 12345" (neighbor meter reading), "kwh 100" (neighbor kWh directly), "status".';
 
-export function makeInbound({ svc, wa, publicUrl, endesaNie, gasNie, fetchImpl = fetch, neighborSendsPhoto = false }) {
+export function makeInbound({
+  svc, wa, publicUrl, endesaNie, gasNie, fetchImpl = fetch, neighborSendsPhoto = false, gasTemplate = '', pdfLink = null,
+}) {
   const people = () => svc.people();
 
   /** Message to Yann: free text if he just wrote (24h window open), else the notice template. */
@@ -44,8 +46,13 @@ export function makeInbound({ svc, wa, publicUrl, endesaNie, gasNie, fetchImpl =
   function splitOutbox(billId, roles) {
     const m = svc.message(billId);
     if (m.utility === 'gas') {
-      return m.recipients.filter((r) => !roles || roles.includes(r.role))
-        .map((r) => wa.template(r.wa_phone, TEMPLATES.notice, [gasText(m)]));
+      const to = m.recipients.filter((r) => !roles || roles.includes(r.role));
+      // Dedicated template with the PDF attached (once approved and configured), else the notice text with a link.
+      if (gasTemplate && m.has_pdf && pdfLink) {
+        const document = { link: pdfLink(m.bill_id, 'gas-bill.pdf'), filename: m.pdf_filename };
+        return to.map((r) => wa.template(r.wa_phone, gasTemplate, m.gas_template_vars, { document }));
+      }
+      return to.map((r) => wa.template(r.wa_phone, TEMPLATES.notice, [gasText(m)]));
     }
     return m.recipients.filter((r) => !roles || roles.includes(r.role)).map((r) => (r.role === 'neighbor'
       ? wa.template(r.wa_phone, TEMPLATES.neighborSplit, m.neighbor_vars)

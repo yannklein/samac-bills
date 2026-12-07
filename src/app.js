@@ -16,6 +16,7 @@ import { makeInbound } from './inbound.js';
 import { makeAdmin, ROLES, ROLE_LABELS } from './admin.js';
 import { makeT, formatMoney, formatNumber, pickLang, LANGS } from './i18n.js';
 import { makeMailChecker, makeImapFetcher } from './mailcheck.js';
+import { makePdfLinks } from './pdfLinks.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } });
@@ -60,6 +61,8 @@ export function configFromEnv(env = process.env) {
     waPhoneNumberId: env.WA_PHONE_NUMBER_ID || '',
     graphVersion: env.GRAPH_API_VERSION || 'v27.0',
     waTemplateLang: env.WA_TEMPLATE_LANG || 'en',
+    // Approved gas template with the PDF as header (samac_gas_split). Empty = send gas as a samac_notice text.
+    waGasTemplate: env.WA_GAS_TEMPLATE || '',
     neighborSendsPhoto: env.NEIGHBOR_SENDS_PHOTO === 'true',
     // iCloud inbox check for Endesa bills (app-specific password from appleid.apple.com)
     imapUser: env.IMAP_USER || '',
@@ -80,8 +83,11 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
   const svc = makeService({ db, dataDir: config.dataDir, publicUrl: config.publicUrl });
   const auth = makeAuth(config);
   const wa = makeWhatsApp({ phoneNumberId: config.waPhoneNumberId, graphVersion: config.graphVersion, lang: config.waTemplateLang });
+  // Signed, expiring public links to gas PDFs (Meta downloads the PDF of the WhatsApp template from there)
+  const pdfLinks = makePdfLinks({ secret: config.apiToken, publicUrl: config.publicUrl });
   const inbound = makeInbound({
     svc, wa, publicUrl: config.publicUrl, endesaNie: config.endesaNie, gasNie: config.gasNie, fetchImpl, neighborSendsPhoto: config.neighborSendsPhoto,
+    gasTemplate: config.waGasTemplate, pdfLink: config.apiToken && config.publicUrl ? pdfLinks.link : null,
   });
   const admin = makeAdmin({ db, svc, dataDir: config.dataDir });
 
@@ -127,6 +133,17 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
   app.get('/privacy', (req, res) => {
     const lang = pickLang(req.query.lang, req.get('accept-language'));
     res.render('privacy', { contact: config.adminEmail, lang });
+  });
+
+  // ---------- Public signed PDF links (no login: Cloudflare Access bypasses /api) ----------
+  // Only gas bill PDFs, only with a valid unexpired signature. Meta fetches these to attach the PDF on WhatsApp.
+  app.get('/api/pdf/:id/:exp/:sig/:name', (req, res) => {
+    const id = Number(req.params.id);
+    if (!pdfLinks.verify(id, req.params.exp, req.params.sig)) return res.status(404).json({ error: 'not found' });
+    const bill = db.prepare(`SELECT pdf_path FROM bills WHERE id = ? AND utility = 'gas'`).get(id);
+    if (!bill?.pdf_path) return res.status(404).json({ error: 'not found' });
+    res.set('Cache-Control', 'private, no-store');
+    res.type('application/pdf').sendFile(path.join(svc.filesDir, bill.pdf_path), { dotfiles: 'deny' });
   });
 
   // ---------- API for n8n (Bearer token, internal network) ----------
@@ -388,7 +405,7 @@ export function createApp(config, { fetchImpl = fetch, fetchMessages } = {}) {
     const id = Number(req.params.id);
     const m = svc.message(id);
     if (!m.split_vars && !m.gas_vars) throw new HttpError(409, 'Calculate the split first.');
-    const roles = req.body.only === 'neighbor' ? ['neighbor'] : undefined;
+    const roles = req.body?.only === 'neighbor' ? ['neighbor'] : undefined;
     let msg;
     try {
       const outbox = inbound.splitOutbox(id, roles);

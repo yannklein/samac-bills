@@ -45,9 +45,9 @@ the whole thing is automatic:
 2. Its "Descargar factura" image button leads to the same NIE page as Endesa, on `cloud.digital.energiaxxi.com`
    (NIE: `GAS_NIE`, defaults to `ENDESA_NIE`: same contract holder).
 3. The PDF is parsed (`src/parseGasBill.js`: invoice, period, total, kWh; the lines are only shown for information).
-4. The bill is created already split, the `samac_notice` template goes to Yann, Adriana and Marcela
-   ("🔥 Gas bill … Marcela pays €X to Yann (1/3), Yann & Adriana €Y (2/3). Bill and PDF: <link>"), and the bill is
-   marked sent.
+4. The bill is created already split, a WhatsApp goes to Yann, Adriana and Marcela, and the bill is marked sent:
+   the `samac_gas_split` template with the PDF attached when `WA_GAS_TEMPLATE` is set (see *Templates*), else the
+   `samac_notice` text ("🔥 Gas bill … Marcela pays €X to Yann (1/3), Yann & Adriana €Y (2/3). Bill and PDF: <link>").
 
 **The neighbor sees no change**: no WhatsApp, gas bills are not in their list, `/bills/<gas id>` and the gas PDF are
 404 for them (also in the "See as …" preview), and their pages render exactly as before (tested in `test/gas.test.js`).
@@ -141,6 +141,23 @@ no header/footer/buttons. Names must match exactly.
 
 `samac_notice` (sample: New electricity bill received)
 > Samac bills notice: {{1}}. Check the app if needed.
+
+`samac_gas_split`: gas bill to Yann, Adriana and Marcela, with the bill PDF as a **Document header** (submitted via the
+Graph API on 2026-12-07, ID 1053921714411830; the UI needs a sample PDF for the header). The app uses it only when
+`WA_GAS_TEMPLATE=samac_gas_split` is set: set it once Meta approved the template, until then gas goes out as
+`samac_notice`. Meta downloads the PDF from a signed link valid 7 days (`/api/pdf/<id>/<expiry>/<signature>/gas-bill.pdf`,
+public through the Cloudflare `/api` bypass, gas PDFs only).
+(samples: S26CON035994144 · 13/10/2026 · 24/11/2026 · 51.88 · 668 · 17.29 · 34.59 · https://samac-bills.yannklein.dev/bills/1)
+> 🔥 Gas bill {{1}}
+>
+> 📆 From {{2}} to {{3}}
+> 💸 Total €{{4}} ({{5}} kWh).
+>
+> Marcela pays €{{6}} to Yann (1/3). Yann and Adriana pay €{{7}} (2/3).
+>
+> The bill is attached. Details on: {{8}}
+>
+> Thanks!
 
 ## First live run checklist
 

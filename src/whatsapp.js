@@ -19,15 +19,19 @@ export function makeWhatsApp({ phoneNumberId, graphVersion = 'v27.0', lang = 'en
       },
     }),
 
-    /** Approved template: the only way to start a conversation (business-initiated). */
-    template: (to, name, vars = []) => wrap(to, {
+    /**
+     * Approved template: the only way to start a conversation (business-initiated).
+     * `document` ({ link, filename }) fills a DOCUMENT header: Meta downloads the file from `link` (must be public).
+     */
+    template: (to, name, vars = [], { document } = {}) => wrap(to, {
       type: 'template',
       template: {
         name,
         language: { code: lang },
-        components: vars.length
-          ? [{ type: 'body', parameters: vars.map((v) => ({ type: 'text', text: sanitizeVar(v) })) }]
-          : [],
+        components: [
+          ...(document ? [{ type: 'header', parameters: [{ type: 'document', document: { link: document.link, filename: document.filename } }] }] : []),
+          ...(vars.length ? [{ type: 'body', parameters: vars.map((v) => ({ type: 'text', text: sanitizeVar(v) })) }] : []),
+        ],
       },
     }),
   };
@@ -44,4 +48,7 @@ export const TEMPLATES = {
   split: 'samac_split', // 9 vars, see service.message().split_vars
   notice: 'samac_notice', // {{1}} free text
   neighborSplit: 'samac_neighbor_split', // 7 vars, see service.message().neighbor_vars (no internal home split)
+  // Gas: DOCUMENT header (the bill PDF) + 8 vars, see service.message().gas_template_vars. Used once WA_GAS_TEMPLATE is set
+  // (i.e. after Meta approved it); until then gas goes out as a samac_notice text.
+  gasSplit: 'samac_gas_split',
 };

@@ -256,6 +256,14 @@ export function makeService({ db, dataDir, publicUrl = '' }) {
         url: `${publicUrl}/bills/${bill.id}`,
         yann: ppl.yann ? { name: ppl.yann.name, wa_phone: ppl.yann.wa_phone } : null,
         recipients,
+        // samac_gas_split body: [invoice, from, to, total, kWh, marcela, yann & adriana, url]
+        gas_template_vars: split
+          ? [bill.invoice_no, fmtDate(bill.period_from), fmtDate(bill.period_to), formatEurPlain(bill.total_cents),
+              fmtKwh(bill.kwh_total) || '0', formatEurPlain(split.marcela_cents), formatEurPlain(split.yann_adriana_cents),
+              `${publicUrl}/bills/${bill.id}`]
+          : null,
+        pdf_filename: `Gas ${fmtDate(bill.period_from).replace(/\//g, '-')} to ${fmtDate(bill.period_to).replace(/\//g, '-')}.pdf`,
+        has_pdf: Boolean(bill.pdf_path),
         // [from, to, total, kWh, marcela, yann & adriana, url]
         gas_vars: split
           ? [fmtDate(bill.period_from), fmtDate(bill.period_to), formatEurPlain(bill.total_cents), fmtKwh(bill.kwh_total),
