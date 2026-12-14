@@ -58,11 +58,12 @@
 <table class="breakdown">
   <thead><tr><th><%= t('bill.colLine') %></th><th><%= t('bill.colSplit') %></th><th class="num"><%= t('bill.colBill') %></th><th class="num"><%= me ? t('bill.colYou') : names.neighbor %></th><th class="num"><%= me ? names.home : t('bill.colHome') %></th></tr></thead>
   <tbody>
-    <% for (const l of bd.lines.filter((l) => l.kind !== 'tax')) { %>
+    <% const isSvc = (l) => l.key === 'service' && l.kind !== 'tax'; %>
+    <% for (const l of bd.lines.filter((l) => l.kind !== 'tax' && !isSvc(l))) { %>
       <tr><td><%= l.label %></td><td class="muted"><%= KIND_LABELS[l.kind] %></td><td class="num"><%= formatEur(l.amountCents) %></td><td class="num"><%= formatEur(l.neighborCents) %></td><td class="num"><%= formatEur(l.homeCents) %></td></tr>
     <% } %>
     <tr class="subtotal"><td><%= t('bill.subtotal') %></td><td class="muted"><%= t('bill.ratio', { a: pct(bd.taxRatioNeighbor), b: pct(1 - bd.taxRatioNeighbor) }) %></td><td class="num"><%= formatEur(bd.pretax.total) %></td><td class="num"><%= formatEur(bd.pretax.neighbor) %></td><td class="num"><%= formatEur(bd.pretax.home) %></td></tr>
-    <% for (const l of bd.lines.filter((l) => l.kind === 'tax')) { %>
+    <% for (const l of bd.lines.filter((l) => l.kind === 'tax' || isSvc(l))) { %>
       <tr><td><%= l.label %></td><td class="muted"><%= KIND_LABELS[l.kind] %></td><td class="num"><%= formatEur(l.amountCents) %></td><td class="num"><%= formatEur(l.neighborCents) %></td><td class="num"><%= formatEur(l.homeCents) %></td></tr>
     <% } %>
     <tr class="total"><td><%= t('bill.total') %></td><td></td><td class="num"><%= formatEur(bill.total_cents) %></td><td class="num"><%= formatEur(split.neighbor_cents) %></td><td class="num"><%= formatEur(split.home_cents) %></td></tr>

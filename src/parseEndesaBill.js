@@ -17,6 +17,15 @@ const RULES = [
   { re: /^IVA/i, key: 'vat', kind: 'tax' },
 ];
 
+// Endesa can add a separate services invoice ("DETALLE DE LA FACTURA DE SERVICIOS",
+// e.g. the "Protección Luz 360" maintenance contract) after the electricity TOTAL.
+// Its lines (VAT line included) are split 50/50, like the meter rental, outside the
+// electricity tax ratio; "Total importe a pagar" is then the amount actually charged.
+const SERVICE = { key: 'service', kind: 'fixed' };
+const SERVICES_START = /^DETALLE DE LA FACTURA DE SERVICIOS/i;
+const SERVICES_TOTAL = /^TOTAL IMPORTE FACTURA\s+(-?[\d.]+,\d{2})\s*€/i;
+const GRAND_TOTAL = /^Total importe a pagar\s+(-?[\d.]+,\d{2})\s*€/i;
+
 export const KIND_LABELS = {
   fixed: 'Fixed (50/50)',
   variable: 'Variable (by kWh)',
@@ -72,13 +81,42 @@ export function parseEndesaBill(text) {
     }
   }
 
+  // Services invoice, if any: "label 2,18 €" lines, each optionally followed by "Periodo: ...".
+  const grandTotalCents = (() => {
+    const g = find(GRAND_TOTAL);
+    return g ? parseEsAmount(g[1]) : null;
+  })();
+  const svcStart = lines.findIndex((l) => SERVICES_START.test(l));
+  if (svcStart !== -1) {
+    const svcEnd = lines.findIndex((l, i) => i > svcStart && SERVICES_TOTAL.test(l));
+    const block = lines.slice(svcStart + 1, svcEnd === -1 ? undefined : svcEnd);
+    const services = [];
+    block.forEach((line, i) => {
+      const m = line.match(/^(.+?)\s+(-?[\d.]+,\d{2})\s*€$/);
+      if (!m || /^(N[º°o]|Fecha|Cliente|NIF|Direcci|Emisor)/i.test(m[1])) return;
+      const period = block[i + 1]?.match(/^Periodo:\s*(.+)$/i)?.[1];
+      const label = /^IVA/i.test(m[1]) ? `${m[1].trim()} (servicios)` : m[1].trim();
+      services.push({ ...SERVICE, label: period ? `${label} (${period})` : label, amountCents: parseEsAmount(m[2]) });
+    });
+    if (!services.length) errors.push('Found a services invoice but could not read its lines: enter them by hand.');
+    if (svcEnd !== -1 && services.length) {
+      const svcTotal = parseEsAmount(lines[svcEnd].match(SERVICES_TOTAL)[1]);
+      const sum = services.reduce((t, i) => t + i.amountCents, 0);
+      if (Math.abs(sum - svcTotal) > 1) {
+        errors.push(`Services lines don't add up to the services total: ${formatEur(sum)} ≠ ${formatEur(svcTotal)}.`);
+      }
+    }
+    items.push(...services);
+  }
+
   const energyKwh = items.filter((i) => i.key === 'energy').reduce((s, i) => s + (i.kwh ?? 0), 0);
   const consumoTotal = find(/^Consumo Total\s+([\d.]+,\d+)\s*kWh/i);
   const kwhTotal = energyKwh > 0
     ? Math.round(energyKwh * 1000) / 1000
     : consumoTotal ? parseEsNumber(consumoTotal[1]) : null;
 
-  const totalCents = totalM ? parseEsAmount(totalM[1]) : null;
+  const serviceCents = items.filter((i) => i.key === 'service').reduce((s, i) => s + i.amountCents, 0);
+  const totalCents = grandTotalCents ?? (totalM ? parseEsAmount(totalM[1]) + serviceCents : null);
   if (!invoiceNo) errors.push('Invoice number not found.');
   if (!period) errors.push('Billing period not found.');
   if (totalCents == null) errors.push('TOTAL not found.');

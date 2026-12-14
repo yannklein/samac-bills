@@ -102,6 +102,41 @@ test('splitLuz: neighbor 100 kWh of the October bill', () => {
   for (const l of s.lines) assert.equal(l.neighborCents + l.homeCents, l.amountCents);
 });
 
+// December 2026: electricity invoice + a separate services invoice (Protección Luz 360).
+const december = await readFile(new URL('./fixtures/endesa_dec_2026_detalle.txt', import.meta.url), 'utf8');
+
+test('parseEndesaBill: services invoice counts in the total and is split 50/50', () => {
+  const bill = parseEndesaBill(december);
+  assert.deepEqual(bill.errors, []);
+  assert.equal(bill.invoiceNo, 'P26CON050835571');
+  assert.equal(bill.issuedAt, '2026-12-04');
+  assert.equal(bill.totalCents, 9504);
+  assert.equal(bill.kwhTotal, 325.724);
+  const svc = bill.items.filter((i) => i.key === 'service');
+  assert.deepEqual(svc.map((i) => [i.label, i.kind, i.amountCents]), [
+    ['Protección Luz 360 (01/11/2026 al 30/11/2026)', 'fixed', 218],
+    ['Protección Luz 360 (07/10/2026 al 31/10/2026)', 'fixed', 175],
+    ['IVA GENERAL 21% (s/ 3,93 €) (servicios)', 'fixed', 82],
+  ]);
+  assert.equal(bill.items.filter((i) => i.key !== 'service').reduce((t, i) => t + i.amountCents, 0), 9029);
+
+  const s = splitLuz(bill.items, { kwhTotal: bill.kwhTotal, neighborKwh: 100, totalCents: bill.totalCents });
+  const withoutSvc = splitLuz(bill.items.filter((i) => i.key !== 'service'), { kwhTotal: bill.kwhTotal, neighborKwh: 100, totalCents: 9029 });
+  // The services don't change the electricity split, the neighbor just adds half of 4,75 €
+  assert.equal(s.taxRatioNeighbor, withoutSvc.taxRatioNeighbor);
+  assert.equal(s.services.total, 475);
+  assert.ok([237, 238].includes(s.services.neighbor));
+  assert.equal(s.neighborCents, withoutSvc.neighborCents + s.services.neighbor);
+  assert.equal(s.neighborCents + s.homeCents, 9504);
+  for (const l of s.lines) assert.equal(l.neighborCents + l.homeCents, l.amountCents);
+});
+
+test('parseEndesaBill: services invoice without the "Total importe a pagar" summary', () => {
+  const bill = parseEndesaBill(december.replace(/^Total importe a pagar.*$/m, ''));
+  assert.equal(bill.totalCents, 9504);
+  assert.deepEqual(bill.errors, []);
+});
+
 test('splitLuz: edge cases', () => {
   const bill = parseEndesaBill(sample);
   const opts = { kwhTotal: bill.kwhTotal, totalCents: bill.totalCents };
